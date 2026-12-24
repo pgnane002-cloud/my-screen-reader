@@ -1,0 +1,378 @@
+package com.example.core
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.example.data.DeviceInfoProvider
+import com.example.data.model.AutomationRoutine
+import com.example.data.model.BuiltInAction
+import com.example.data.model.CameraExploreMode
+import com.example.data.model.GestureBinding
+import com.example.data.model.ReadingGranularity
+import com.example.data.model.StepKind
+import com.example.data.model.TouchRecordAction
+import com.example.service.ScreenReaderAccessibilityService
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import java.net.URLEncoder
+
+/**
+ * Executes every BuiltInAction and custom AutomationRoutine in plain language.
+ */
+class AccessibilityActionExecutor(
+    private val context: Context,
+    private val ttsManager: TtsManager,
+    private val hapticAudioEngine: HapticAudioEngine,
+    private val deviceInfoProvider: DeviceInfoProvider,
+    private val onStartVoiceTyping: () -> Unit,
+    private val onBrightnessDelta: (Float) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private var torchEnabled = false
+
+    private val _openCameraModeEvents = MutableSharedFlow<CameraExploreMode>(extraBufferCapacity = 4)
+    val openCameraModeEvents: SharedFlow<CameraExploreMode> = _openCameraModeEvents.asSharedFlow()
+
+    suspend fun executeBinding(
+        binding: GestureBinding,
+        routines: List<AutomationRoutine>
+    ) {
+        if (binding.isCustomRoutine) {
+            val routine = routines.find { it.id == binding.targetValue }
+            if (routine != null) {
+                executeRoutine(routine)
+            } else {
+                ttsManager.speak("Could not find the saved routine ${binding.targetLabel}.")
+            }
+            return
+        }
+        val action = BuiltInAction.fromId(binding.actionId) ?: BuiltInAction.NONE
+        executeBuiltIn(action, binding.targetValue, binding.targetLabel)
+    }
+
+    suspend fun executeBuiltIn(
+        action: BuiltInAction,
+        targetValue: String = "",
+        targetLabel: String = ""
+    ) {
+        val service = ScreenReaderAccessibilityService.activeService.value
+        hapticAudioEngine.vibrateGestureConfirmed()
+
+        when (action) {
+            BuiltInAction.NONE -> Unit
+
+            // Navigation
+            BuiltInAction.GO_HOME -> requireService(service, "Going Home") { it.goHome() }
+            BuiltInAction.GO_BACK -> requireService(service, "Going Back") { it.goBack() }
+            BuiltInAction.OPEN_RECENTS -> requireService(service, "Recent Apps") { it.openRecents() }
+            BuiltInAction.OPEN_NOTIFICATIONS -> requireService(service, "Notifications") { it.openNotifications() }
+            BuiltInAction.OPEN_QUICK_SETTINGS -> requireService(service, "Quick Settings") { it.openQuickSettings() }
+            BuiltInAction.NEXT_ITEM -> requireService(service, null) { it.moveFocusNext() }
+            BuiltInAction.PREVIOUS_ITEM -> requireService(service, null) { it.moveFocusPrevious() }
+            BuiltInAction.FIRST_ITEM -> requireService(service, null) { it.moveFocusFirst() }
+            BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
+            BuiltInAction.SCROLL_UP -> requireService(service, "Scrolling up") { it.scrollScreen(false) }
+            BuiltInAction.SCROLL_DOWN -> requireService(service, "Scrolling down") { it.scrollScreen(true) }
+            BuiltInAction.ACTIVATE_ITEM -> requireService(service, null) { it.activateFocused() }
+            BuiltInAction.LONG_PRESS_ITEM -> requireService(service, null) { it.longPressFocused() }
+
+            // Reading
+            BuiltInAction.READ_FROM_TOP -> requireService(service, null) { it.readFromTop() }
+            BuiltInAction.READ_FROM_HERE -> requireService(service, null) { it.readFromHere() }
+            BuiltInAction.STOP_SPEAKING -> {
+                ttsManager.stop()
+                hapticAudioEngine.stopAll()
+            }
+            BuiltInAction.REPEAT_LAST -> ttsManager.repeatLast()
+            BuiltInAction.SPELL_WORD -> ttsManager.spellLast()
+            BuiltInAction.READ_BY_CHARACTER -> requireService(service, null) { it.setGranularity(ReadingGranularity.CHARACTER) }
+            BuiltInAction.READ_BY_WORD -> requireService(service, null) { it.setGranularity(ReadingGranularity.WORD) }
+            BuiltInAction.READ_BY_LINE -> requireService(service, null) { it.setGranularity(ReadingGranularity.LINE) }
+            BuiltInAction.READ_BY_PARAGRAPH -> requireService(service, null) { it.setGranularity(ReadingGranularity.PARAGRAPH) }
+            BuiltInAction.COPY_TEXT -> requireService(service, null) { it.copyFocusedText() }
+            BuiltInAction.PASTE_TEXT -> requireService(service, null) { it.pasteText() }
+            BuiltInAction.SELECT_ALL -> requireService(service, null) { it.selectAllText() }
+            BuiltInAction.CUT_TEXT -> requireService(service, null) { it.cutText() }
+
+            // System
+            BuiltInAction.OPEN_APP -> launchAppByPackageOrName(targetValue.ifBlank { targetLabel })
+            BuiltInAction.CALL_PERSON -> placeCall(targetValue)
+            BuiltInAction.SEND_WHATSAPP -> sendWhatsAppMessage(targetValue, targetLabel)
+            BuiltInAction.TOGGLE_TORCH -> toggleTorch()
+            BuiltInAction.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
+            BuiltInAction.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER)
+            BuiltInAction.BRIGHTNESS_UP -> adjustBrightness(+0.15f)
+            BuiltInAction.BRIGHTNESS_DOWN -> adjustBrightness(-0.15f)
+            BuiltInAction.LOCK_SCREEN -> {
+                if (service == null || !service.lockScreen()) {
+                    ttsManager.speak("To lock the screen automatically, turn on MyScreenReader in Accessibility Settings (Android 9 or newer).")
+                }
+            }
+            BuiltInAction.TAKE_SCREENSHOT -> {
+                if (service == null || !service.takeScreenShot()) {
+                    ttsManager.speak("To take a screenshot automatically, turn on MyScreenReader in Accessibility Settings (Android 9 or newer).")
+                } else {
+                    ttsManager.speak("Screenshot taken.")
+                }
+            }
+            BuiltInAction.OPEN_CAMERA -> openSystemCamera()
+            BuiltInAction.CURRENT_TIME -> ttsManager.speak(deviceInfoProvider.getCurrentTimeText())
+            BuiltInAction.BATTERY_LEVEL -> ttsManager.speak(deviceInfoProvider.getBatteryStatusText())
+            BuiltInAction.LOCATION_ADDRESS -> ttsManager.speak(deviceInfoProvider.getCurrentAddressSummary(false))
+            BuiltInAction.NEARBY_PLACES -> ttsManager.speak(deviceInfoProvider.getCurrentAddressSummary(true))
+
+            // Editing
+            BuiltInAction.MOVE_CURSOR_LEFT -> requireService(service, "Cursor left") { it.moveCursor(-1) }
+            BuiltInAction.MOVE_CURSOR_RIGHT -> requireService(service, "Cursor right") { it.moveCursor(1) }
+            BuiltInAction.DELETE_CHARACTER -> requireService(service, "Deleted letter") { it.deleteCharacter() }
+            BuiltInAction.DELETE_WORD -> requireService(service, "Deleted word") { it.deleteWord() }
+            BuiltInAction.VOICE_TYPING -> onStartVoiceTyping()
+
+            // Tactile camera modes
+            BuiltInAction.OPEN_TACTILE_OBJECTS -> _openCameraModeEvents.tryEmit(CameraExploreMode.TACTILE_OBJECTS)
+            BuiltInAction.OPEN_OBSTACLE_GUIDE -> _openCameraModeEvents.tryEmit(CameraExploreMode.OBSTACLE_GUIDE)
+            BuiltInAction.OPEN_BOOK_READER -> _openCameraModeEvents.tryEmit(CameraExploreMode.BOOK_READER)
+        }
+    }
+
+    suspend fun executeRoutine(routine: AutomationRoutine) {
+        val service = ScreenReaderAccessibilityService.activeService.value
+        ttsManager.speak("Running ${routine.name}")
+
+        if (routine.isRecorded) {
+            if (service == null) {
+                ttsManager.speak("Please turn on MyScreenReader in Phone Settings to replay recorded touches.")
+                return
+            }
+            for (event in routine.recordedTouches) {
+                delay(event.waitBeforeMs.coerceIn(150L, 6000L))
+                if (event.appPackage.isNotBlank() &&
+                    event.appPackage != appContext.packageName &&
+                    event.appPackage != ScreenReaderAccessibilityService.currentAppPackage.value
+                ) {
+                    launchAppByPackageOrName(event.appPackage)
+                    delay(900L)
+                }
+                when (event.action) {
+                    TouchRecordAction.TAP -> service.dispatchTapPercent(event.startXPercent, event.startYPercent)
+                    TouchRecordAction.LONG_PRESS -> service.dispatchTapPercent(event.startXPercent, event.startYPercent, 700L)
+                    TouchRecordAction.SWIPE -> service.dispatchSwipePercent(
+                        event.startXPercent, event.startYPercent,
+                        event.endXPercent, event.endYPercent
+                    )
+                }
+            }
+            ttsManager.speak("Finished ${routine.name}")
+            return
+        }
+
+        // Step-by-step plain-language routine
+        for (step in routine.steps) {
+            val kind = StepKind.fromId(step.kindId) ?: continue
+            when (kind) {
+                StepKind.OPEN_APP -> {
+                    launchAppByPackageOrName(step.displayValue)
+                    delay(800L)
+                }
+                StepKind.WAIT_SECONDS -> delay(step.numericValue.coerceIn(1, 30) * 1000L)
+                StepKind.TAP_CENTER -> service?.dispatchTapPercent(50f, 50f)
+                StepKind.TAP_PERCENT -> service?.dispatchTapPercent(step.xPercent, step.yPercent)
+                StepKind.LONG_PRESS_PERCENT -> service?.dispatchTapPercent(step.xPercent, step.yPercent, 750L)
+                StepKind.SWIPE_DIRECTION -> {
+                    when (step.displayValue.trim().lowercase()) {
+                        "up" -> service?.dispatchSwipePercent(50f, 75f, 50f, 25f)
+                        "left" -> service?.dispatchSwipePercent(80f, 50f, 20f, 50f)
+                        "right" -> service?.dispatchSwipePercent(20f, 50f, 80f, 50f)
+                        else -> service?.dispatchSwipePercent(50f, 25f, 50f, 75f)
+                    }
+                }
+                StepKind.TYPE_TEXT -> service?.insertText(step.displayValue)
+                StepKind.SPEAK_TEXT -> ttsManager.speak(step.displayValue)
+                StepKind.CALL_NUMBER -> placeCall(step.displayValue)
+                StepKind.OPEN_LINK -> openLink(step.displayValue)
+                StepKind.IF_TEXT_FOUND_TAP -> {
+                    val found = service?.findAndClickByText(step.displayValue) == true
+                    if (!found) {
+                        ttsManager.speak("Could not find ${step.displayValue} on screen.")
+                    }
+                }
+                StepKind.GO_HOME -> service?.goHome()
+                StepKind.GO_BACK -> service?.goBack()
+                StepKind.TOGGLE_TORCH -> toggleTorch()
+                StepKind.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
+                StepKind.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER)
+                StepKind.CURRENT_TIME -> ttsManager.speak(deviceInfoProvider.getCurrentTimeText())
+                StepKind.BATTERY_LEVEL -> ttsManager.speak(deviceInfoProvider.getBatteryStatusText())
+            }
+            delay(250L)
+        }
+        ttsManager.speak("Finished ${routine.name}")
+    }
+
+    private fun requireService(
+        service: ScreenReaderAccessibilityService?,
+        spokenAck: String?,
+        block: (ScreenReaderAccessibilityService) -> Unit
+    ) {
+        if (service == null) {
+            ttsManager.speak("Please turn on MyScreenReader in Phone Accessibility Settings first.")
+            return
+        }
+        if (!spokenAck.isNullOrBlank()) ttsManager.speak(spokenAck)
+        block(service)
+    }
+
+    private suspend fun launchAppByPackageOrName(query: String) {
+        if (query.isBlank()) {
+            ttsManager.speak("Choose an app first in Gesture Settings.")
+            return
+        }
+        val pm = appContext.packageManager
+        val directIntent = pm.getLaunchIntentForPackage(query)
+        if (directIntent != null) {
+            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(directIntent)
+            ttsManager.speak("Opening app.")
+            return
+        }
+        val installed = deviceInfoProvider.getInstalledApps()
+        val match = installed.firstOrNull { it.label.equals(query, ignoreCase = true) }
+            ?: installed.firstOrNull { it.label.contains(query, ignoreCase = true) }
+        if (match != null) {
+            pm.getLaunchIntentForPackage(match.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(this)
+            }
+            ttsManager.speak("Opening ${match.label}.")
+        } else {
+            ttsManager.speak("Could not find an app named $query.")
+        }
+    }
+
+    private fun placeCall(numberOrUri: String) {
+        val clean = numberOrUri.filter { it.isDigit() || it == '+' }
+        if (clean.isEmpty()) {
+            val dial = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { appContext.startActivity(dial) }
+            ttsManager.speak("Opening phone dialer.")
+            return
+        }
+        val callPerm = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        val intent = Intent(if (callPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL).apply {
+            data = Uri.parse("tel:$clean")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(intent) }
+        ttsManager.speak(if (callPerm) "Calling $clean" else "Opening dialer with $clean")
+    }
+
+    private fun sendWhatsAppMessage(phoneOrTarget: String, message: String) {
+        val cleanPhone = phoneOrTarget.filter { it.isDigit() || it == '+' }
+        val encodedMsg = URLEncoder.encode(message.ifBlank { "Hello" }, "UTF-8")
+        val uri = if (cleanPhone.isNotEmpty()) {
+            Uri.parse("https://api.whatsapp.com/send?phone=$cleanPhone&text=$encodedMsg")
+        } else {
+            Uri.parse("https://api.whatsapp.com/send?text=$encodedMsg")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            appContext.startActivity(intent)
+            ttsManager.speak("Opening WhatsApp message.")
+        }.onFailure {
+            ttsManager.speak("WhatsApp is not installed on this phone.")
+        }
+    }
+
+    private fun openLink(rawUrl: String) {
+        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+            rawUrl
+        } else {
+            "https://$rawUrl"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            appContext.startActivity(intent)
+            ttsManager.speak("Opening link.")
+        }.onFailure {
+            ttsManager.speak("Could not open that link.")
+        }
+    }
+
+    private fun toggleTorch() {
+        val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+        val torchCamId = runCatching {
+            cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+        if (torchCamId == null) {
+            ttsManager.speak("No flashlight found on this phone.")
+            return
+        }
+        runCatching {
+            torchEnabled = !torchEnabled
+            cameraManager.setTorchMode(torchCamId, torchEnabled)
+            ttsManager.speak(if (torchEnabled) "Flashlight turned on" else "Flashlight turned off")
+        }.onFailure {
+            ttsManager.speak("Could not change flashlight.")
+        }
+    }
+
+    private fun adjustVolume(direction: Int) {
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioManager.adjustStreamVolume(
+            AudioManager.STREAM_ACCESSIBILITY,
+            direction,
+            AudioManager.FLAG_SHOW_UI
+        )
+        ttsManager.speak(if (direction == AudioManager.ADJUST_RAISE) "Volume louder" else "Volume quieter")
+    }
+
+    private fun adjustBrightness(delta: Float) {
+        if (Settings.System.canWrite(appContext)) {
+            runCatching {
+                val resolver = appContext.contentResolver
+                val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                val next = (current + (delta * 255).toInt()).coerceIn(15, 255)
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, next)
+                ttsManager.speak(if (delta > 0) "Brightness increased" else "Brightness decreased")
+                return
+            }
+        }
+        // Fallback: adjust this app's window brightness cleanly without restricted permissions
+        onBrightnessDelta(delta)
+        ttsManager.speak(
+            if (delta > 0) "App brightness increased. Allow Modify System Settings for all apps."
+            else "App brightness decreased. Allow Modify System Settings for all apps."
+        )
+    }
+
+    private fun openSystemCamera() {
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            appContext.startActivity(intent)
+            ttsManager.speak("Opening Camera")
+        }.onFailure {
+            ttsManager.speak("Could not open camera app.")
+        }
+    }
+}

@@ -1,0 +1,60 @@
+<resources>
+    <string name="app_name">MyScreenReader</string>
+    <string name="accessibility_service_summary">Customizable spoken screen reader with gestures, no-code actions, and camera touch mode.</string>
+    <string name="accessibility_service_description">MyScreenReader reads items aloud on your screen as you touch or swipe, runs your custom gestures and step-by-step routines, and lets you explore objects and printed books using sound and vibration.</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_gestures">Gestures</string>
+    <string name="nav_automations">Routines</string>
+    <string name="nav_camera">Explore</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="status_service_on">Screen Reader is On</string>
+    <string name="status_service_off">Screen Reader is Off</string>
+    <string name="action_open_accessibility_settings">Turn On in Phone Settings</string>
+    <string name="action_test_speech">Speak Test Message</string>
+    <string name="action_stop_speaking">Stop Speaking</string>
+    <string name="action_voice_command">Listen for Voice Command</string>
+    <string name="action_speak_location">Where Am I?</string>
+    <string name="action_permissions">Permissions &amp; Help</string>
+    <string name="action_quick_camera">Open Camera Tactile Mode</string>
+    <string name="action_quick_obstacle">Start Walking Obstacle Mode</string>
+    <string name="action_quick_book">Read a Printed Book</string>
+
+    <!-- Speech -->
+    <string name="speech_language_en">English</string>
+    <string name="speech_language_te">Telugu (తెలుగు)</string>
+    <string name="speech_rate_label">Speaking Speed</string>
+    <string name="speech_pitch_label">Voice Pitch</string>
+    <string name="speech_test_phrase_en">Hello! MyScreenReader is ready to help you read and explore your phone.</string>
+    <string name="speech_test_phrase_te">నమస్కారం! మై స్క్రీన్ రీడర్ మీ ఫోన్‌ను చదవడానికి సిద్ధంగా ఉంది.</string>
+
+    <!-- Gestures -->
+    <string name="gestures_title">Custom Gestures</string>
+    <string name="gestures_export">Export JSON</string>
+    <string name="gestures_import">Import JSON</string>
+    <string name="gestures_reset">Reset Defaults</string>
+    <string name="gestures_search_hint">Search gestures or actions</string>
+    <string name="gestures_pick_action">Choose an Action</string>
+    <string name="gestures_save">Save Assignment</string>
+
+    <!-- Automations -->
+    <string name="automations_title">My Routines</string>
+    <string name="automations_record_start">Start Recording</string>
+    <string name="automations_record_stop">Stop &amp; Save</string>
+    <string name="automations_build_steps">Build by Steps</string>
+    <string name="automations_empty_title">No routines saved yet</string>
+    <string name="automations_empty_body">Record your screen touches or add simple everyday steps to create a one-gesture shortcut.</string>
+
+    <!-- Camera Modes -->
+    <string name="camera_mode_tactile">Feel Objects</string>
+    <string name="camera_mode_obstacle">Walking Guide</string>
+    <string name="camera_mode_book">Read Book</string>
+    <string name="camera_permission_needed">Camera permission is needed to feel objects, detect obstacles while walking, and read printed pages aloud.</string>
+    <string name="camera_grant_button">Allow Camera</string>
+
+    <!-- Permissions -->
+    <string name="permissions_title">Permissions &amp; Limits</string>
+</resources>

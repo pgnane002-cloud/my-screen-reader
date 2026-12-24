@@ -1,0 +1,312 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SettingsVoice
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.SpeechLanguage
+import com.example.ui.MainViewModel
+import com.example.ui.components.AccessibleActionCard
+import com.example.ui.components.SectionHeading
+
+@Composable
+fun SettingsScreen(
+    viewModel: MainViewModel,
+    onOpenPermissions: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val settings by viewModel.speechSettings.collectAsStateWithLifecycle()
+    val teluguAvailable by viewModel.teluguAvailable.collectAsStateWithLifecycle()
+    val ttsStatus by viewModel.ttsEngineStatus.collectAsStateWithLifecycle()
+    val currentLang = SpeechLanguage.fromCode(settings.languageCode)
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .widthIn(max = 680.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = ttsStatus,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item { SectionHeading("Speech Voice & Language") }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Speaking Language", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilterChip(
+                            selected = currentLang == SpeechLanguage.ENGLISH,
+                            onClick = {
+                                viewModel.updateSpeechSettings { it.copy(languageCode = SpeechLanguage.ENGLISH.code) }
+                            },
+                            label = { Text("English") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_lang_english")
+                        )
+                        FilterChip(
+                            selected = currentLang == SpeechLanguage.TELUGU,
+                            onClick = {
+                                viewModel.updateSpeechSettings { it.copy(languageCode = SpeechLanguage.TELUGU.code) }
+                            },
+                            label = { Text("Telugu (తెలుగు)") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_lang_telugu")
+                        )
+                    }
+
+                    if (!teluguAvailable && currentLang == SpeechLanguage.TELUGU) {
+                        Text(
+                            text = "Telugu voice data is not installed yet on this phone. Open Phone Speech Settings to download Telugu.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent("com.android.settings.TTS_SETTINGS")
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Rounded.SettingsVoice, contentDescription = null)
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Text("Open Phone TTS Voice Packs")
+                        }
+                    }
+
+                    Text(
+                        text = "Speaking Speed: ${String.format("%.1f", settings.speechRate)}x",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Slider(
+                        value = settings.speechRate,
+                        onValueChange = { rate ->
+                            viewModel.updateSpeechSettings { it.copy(speechRate = rate) }
+                        },
+                        valueRange = 0.5f..2.0f,
+                        steps = 14,
+                        modifier = Modifier.testTag("settings_speech_rate_slider")
+                    )
+
+                    Text(
+                        text = "Voice Pitch: ${String.format("%.1f", settings.speechPitch)}x",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Slider(
+                        value = settings.speechPitch,
+                        onValueChange = { pitch ->
+                            viewModel.updateSpeechSettings { it.copy(speechPitch = pitch) }
+                        },
+                        valueRange = 0.6f..1.8f,
+                        steps = 11,
+                        modifier = Modifier.testTag("settings_speech_pitch_slider")
+                    )
+
+                    Button(
+                        onClick = viewModel::speakTestPhrase,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("settings_test_voice_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Rounded.VolumeUp, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text("Test Voice Now")
+                    }
+                }
+            }
+        }
+
+        item { SectionHeading("Touch, Sound & Sensors") }
+
+        item {
+            ToggleCard(
+                title = "Explore by Touch",
+                subtitle = "Speak every button or line when you drag your finger across the screen.",
+                checked = settings.exploreByTouchEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updateSpeechSettings { it.copy(exploreByTouchEnabled = checked) }
+                }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "Vibration Feedback",
+                subtitle = "Feel gentle taps for items, page edges, objects, and obstacle warnings.",
+                checked = settings.hapticEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updateSpeechSettings { it.copy(hapticEnabled = checked) }
+                }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "Tactile Sound Tones",
+                subtitle = "Play stereo pitch tones when feeling objects or walking near obstacles.",
+                checked = settings.soundFeedbackEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updateSpeechSettings { it.copy(soundFeedbackEnabled = checked) }
+                }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "Phone Motion Gestures",
+                subtitle = "Allow Shake, Double Shake, Tilt Left/Right, and Flip Face Down actions.",
+                checked = settings.motionGesturesEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updateSpeechSettings { it.copy(motionGesturesEnabled = checked) }
+                }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "High-Contrast Dark Screen",
+                subtitle = "Keep deep dark background with bright gold and teal buttons for low vision.",
+                checked = settings.forceHighContrastDark,
+                onCheckedChange = { checked ->
+                    viewModel.updateSpeechSettings { it.copy(forceHighContrastDark = checked) }
+                }
+            )
+        }
+
+        item { SectionHeading("Voice Wake Word") }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    OutlinedTextField(
+                        value = settings.wakeWord,
+                        onValueChange = { word ->
+                            viewModel.updateSpeechSettings { it.copy(wakeWord = word) }
+                        },
+                        label = { Text("Wake Word") },
+                        placeholder = { Text("Example: reader") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Example: Say \"${settings.wakeWord.ifBlank { "reader" }} what time is it\" when voice listening is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        item {
+            AccessibleActionCard(
+                title = "Permissions & Android Limits",
+                subtitle = "Check granted permissions and see why each one is used.",
+                icon = Icons.Rounded.Security,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                onClick = onOpenPermissions,
+                testTag = "settings_open_permissions"
+            )
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun ToggleCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}

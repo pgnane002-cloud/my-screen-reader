@@ -1,0 +1,6 @@
+{
+  "name": "MyScreenReader",
+  "description": "Customizable Android Accessibility Screen Reader with gestures, no-code automation builder, and camera tactile exploration mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

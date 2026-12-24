@@ -1,0 +1,224 @@
+package com.example.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.MainViewModel
+import com.example.ui.screens.AutomationsScreen
+import com.example.ui.screens.CameraTactileScreen
+import com.example.ui.screens.GesturesScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.PermissionsScreen
+import com.example.ui.screens.SettingsScreen
+
+object Routes {
+    const val HOME = "home"
+    const val GESTURES = "gestures"
+    const val AUTOMATIONS = "automations"
+    const val CAMERA = "camera"
+    const val SETTINGS = "settings"
+    const val PERMISSIONS = "permissions"
+}
+
+private data class NavTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val primaryTabs = listOf(
+    NavTab(Routes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    NavTab(Routes.GESTURES, "Gestures", Icons.Rounded.TouchApp, Icons.Outlined.TouchApp, "nav_gestures"),
+    NavTab(Routes.AUTOMATIONS, "Routines", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_routines"),
+    NavTab(Routes.CAMERA, "Explore", Icons.Rounded.CameraAlt, Icons.Outlined.CameraAlt, "nav_explore"),
+    NavTab(Routes.SETTINGS, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
+)
+
+@Composable
+fun AppNavigation(viewModel: MainViewModel) {
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = navBackStackEntry?.destination
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.feedbackMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Open camera tactile modes automatically when triggered by gesture or voice
+    LaunchedEffect(Unit) {
+        viewModel.openCameraModeEvents.collect { mode ->
+            viewModel.setActiveCameraMode(mode)
+            navController.navigate(Routes.CAMERA) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    fun navigateTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail && currentDestination?.route != Routes.PERMISSIONS) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        primaryTabs.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTab(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail && currentDestination?.route != Routes.PERMISSIONS) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        primaryTabs.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTab(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.HOME,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        composable(Routes.HOME) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                HomeScreen(
+                                    viewModel = viewModel,
+                                    onOpenCameraMode = { mode ->
+                                        viewModel.setActiveCameraMode(mode)
+                                        navigateTab(Routes.CAMERA)
+                                    },
+                                    onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
+                                    onOpenGestures = { navigateTab(Routes.GESTURES) }
+                                )
+                            }
+                        }
+                        composable(Routes.GESTURES) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                GesturesScreen(viewModel = viewModel)
+                            }
+                        }
+                        composable(Routes.AUTOMATIONS) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                AutomationsScreen(viewModel = viewModel)
+                            }
+                        }
+                        composable(Routes.CAMERA) {
+                            CameraTactileScreen(viewModel = viewModel)
+                        }
+                        composable(Routes.SETTINGS) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                SettingsScreen(
+                                    viewModel = viewModel,
+                                    onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) }
+                                )
+                            }
+                        }
+                        composable(Routes.PERMISSIONS) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                PermissionsScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
