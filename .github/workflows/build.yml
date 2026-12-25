@@ -35,7 +35,7 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
             echo "Restored fixed signing keystore from DEBUG_KEYSTORE_BASE64 secret."
           else
             echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not set yet! Generating temporary keystore. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so future APKs share the same signature and can update over existing installs."

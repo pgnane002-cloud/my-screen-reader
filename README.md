@@ -96,7 +96,7 @@ So every future APK has the exact same signature and can **update cleanly over y
 ### 4. Automatic Release & First Install
 1. Open your repository on GitHub and click **Actions** → **Build & Release Android APK**.
 2. Wait 3–5 minutes for the green checkmark.
-3. On the right side of your repo page, click **Releases** → latest release (e.g. `v2`).
+3. On the right side of your repo page, click **Releases** → latest release (e.g. `v3`).
 4. Download **`MyScreenReader.apk`** directly (no ZIP needed!). The Actions artifact is also kept as a backup.
 5. Install `MyScreenReader.apk` on your phone (allow **Install unknown apps** if asked).
 
