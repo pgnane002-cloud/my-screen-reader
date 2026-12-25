@@ -2,6 +2,7 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityGestureEvent
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -37,7 +38,11 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     private var focusedIndex: Int = -1
     private var lastFocusedText: String = ""
+    private var lastFocusedBounds: Rect = Rect()
     private var lastFocusedNode: AccessibilityNodeInfo? = null
+    private var lastSpokenKey: String = ""
+    private var lastSpokenAtMs: Long = 0L
+    private var suppressNextFocusEventAtMs: Long = 0L
     private var granularity: ReadingGranularity = ReadingGranularity.DEFAULT
 
     private val app: MyScreenReaderApp?
@@ -47,8 +52,24 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         _activeService.value = this
         _isRunning.value = true
-        app?.container?.sensorGestureDetector?.start()
-        app?.container?.ttsManager?.speak("MyScreenReader is now active and ready to read your screen.")
+        app?.container?.let { container ->
+            applyExploreByTouchFlag(container.currentSpeechSettings.value.exploreByTouchEnabled)
+            container.sensorGestureDetector.start()
+            container.ttsManager.speak("MyScreenReader is now active and ready to read your screen.")
+        }
+    }
+
+    fun applyExploreByTouchFlag(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        val newFlags = if (enabled) {
+            info.flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+        } else {
+            info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+        }
+        if (newFlags != info.flags) {
+            info.flags = newFlags
+            serviceInfo = info
+        }
     }
 
     override fun onDestroy() {
@@ -57,6 +78,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         _isRunning.value = false
         app?.container?.sensorGestureDetector?.stop()
         lastFocusedNode = null
+        lastFocusedBounds.setEmpty()
     }
 
     override fun onInterrupt() {
@@ -116,15 +138,43 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_HOVER_ENTER,
             AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
-                val node = event.source
-                val text = describeNode(node).ifBlank {
+                val rawNode = event.source
+                val targetNode = resolveFocusableNode(rawNode)
+                val text = describeNodeWithFallback(targetNode).ifBlank {
+                    event.contentDescription?.toString()?.trim().orEmpty()
+                }.ifBlank {
                     event.text.joinToString(" ").trim()
                 }
                 if (text.isNotBlank()) {
-                    lastFocusedNode = node
+                    val now = System.currentTimeMillis()
+                    val bounds = Rect()
+                    targetNode?.getBoundsInScreen(bounds)
+                    val eventKey = "${bounds.toShortString()}|$text"
+
+                    // Move accessibility focus indicator to follow finger on hover
+                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER &&
+                        targetNode != null &&
+                        !targetNode.isAccessibilityFocused
+                    ) {
+                        targetNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                    }
+
+                    // Keep swipe index synced with where the user touched
+                    lastFocusedNode = targetNode
                     lastFocusedText = text
-                    container.hapticAudioEngine.vibrateTick()
-                    speakByGranularity(text)
+                    lastFocusedBounds = Rect(bounds)
+                    syncFocusedIndex(bounds, text)
+
+                    // Avoid double-speaking when both hover + focus or programmatic focus fire together
+                    val suppressedBySwipe = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
+                        (now - suppressNextFocusEventAtMs) < 350L
+                    val isDuplicate = eventKey == lastSpokenKey && (now - lastSpokenAtMs) < 550L
+                    if (!suppressedBySwipe && !isDuplicate) {
+                        lastSpokenKey = eventKey
+                        lastSpokenAtMs = now
+                        container.hapticAudioEngine.vibrateTick()
+                        speakByGranularity(text)
+                    }
                 }
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -136,10 +186,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                focusedIndex = -1
+                lastFocusedNode = null
+                lastFocusedBounds.setEmpty()
+                lastSpokenKey = ""
                 val title = event.text.joinToString(" ").trim()
                 if (title.isNotBlank() && pkg != packageName) {
                     container.ttsManager.speak(title, flushQueue = true)
-                    focusedIndex = -1
                 }
             }
             AccessibilityEvent.TYPE_ANNOUNCEMENT -> {
@@ -312,11 +365,36 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         focusAndSpeak(nodes.last())
     }
 
+    private fun syncFocusedIndex(bounds: Rect, text: String) {
+        val nodes = getReadableNodes()
+        if (nodes.isEmpty()) return
+        val rect = Rect()
+        val exact = nodes.indexOfFirst { n ->
+            n.getBoundsInScreen(rect)
+            rect == bounds && !bounds.isEmpty
+        }
+        if (exact >= 0) {
+            focusedIndex = exact
+            return
+        }
+        val byText = nodes.indexOfFirst { describeNode(it) == text }
+        if (byText >= 0) {
+            focusedIndex = byText
+        }
+    }
+
     private fun focusAndSpeak(node: AccessibilityNodeInfo) {
         lastFocusedNode = node
-        node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-        val desc = describeNode(node)
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        lastFocusedBounds = Rect(bounds)
+        val desc = describeNodeWithFallback(node)
         lastFocusedText = desc
+        val now = System.currentTimeMillis()
+        suppressNextFocusEventAtMs = now
+        lastSpokenKey = "${bounds.toShortString()}|$desc"
+        lastSpokenAtMs = now
+        node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
         app?.container?.hapticAudioEngine?.vibrateTick()
         speakByGranularity(desc)
     }
@@ -508,7 +586,70 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
 
     private fun findCurrentNode(): AccessibilityNodeInfo? {
-        return lastFocusedNode ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        val cached = lastFocusedNode
+        if (cached != null) {
+            val refreshed = runCatching { cached.refresh() }.getOrDefault(false)
+            if (refreshed) return cached
+        }
+        val sysFocused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        if (sysFocused != null) {
+            lastFocusedNode = sysFocused
+            return sysFocused
+        }
+        if (!lastFocusedBounds.isEmpty) {
+            val rect = Rect()
+            val match = getReadableNodes().firstOrNull { n ->
+                n.getBoundsInScreen(rect)
+                rect == lastFocusedBounds
+            }
+            if (match != null) {
+                lastFocusedNode = match
+                return match
+            }
+        }
+        return null
+    }
+
+    private fun resolveFocusableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        node ?: return null
+        if (describeNode(node).isNotBlank()) return node
+        // Walk up one or two parents if user touched an unlabeled inner child of a labeled button/card
+        var current = node.parent
+        var depth = 0
+        while (current != null && depth < 3) {
+            if (describeNode(current).isNotBlank() || current.isClickable || current.isLongClickable) {
+                return current
+            }
+            current = current.parent
+            depth++
+        }
+        return node
+    }
+
+    private fun describeNodeWithFallback(node: AccessibilityNodeInfo?): String {
+        node ?: return ""
+        val direct = describeNode(node)
+        if (direct.isNotBlank()) return direct
+        // If hovering over an unlabeled clickable card/container, gather child text once
+        val parts = mutableListOf<String>()
+        fun gather(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 3 || parts.size >= 5) return
+            val d = n.contentDescription?.toString()?.trim().orEmpty()
+            val t = n.text?.toString()?.trim().orEmpty()
+            when {
+                d.isNotEmpty() -> parts.add(d)
+                t.isNotEmpty() -> parts.add(t)
+                else -> {
+                    for (i in 0 until n.childCount) {
+                        gather(n.getChild(i), depth + 1)
+                    }
+                }
+            }
+        }
+        gather(node, 0)
+        val combined = parts.distinct().joinToString(", ")
+        if (combined.isBlank()) return ""
+        return if (node.isClickable) "$combined, button" else combined
     }
 
     private fun findActiveEditableNode(): AccessibilityNodeInfo? {

@@ -205,6 +205,19 @@ fun PermissionsScreen(
             )
         }
 
+        item {
+            val canInstall = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                context.packageManager.canRequestPackageInstalls()
+            } else true
+            PermissionInfoCard(
+                title = "Install App Updates",
+                reason = "Needed only when you tap Check for Update in Settings to install a newer MyScreenReader.apk directly.",
+                isGranted = canInstall,
+                buttonLabel = "Open Install Setting",
+                onAction = { viewModel.openInstallUnknownAppsSettings() }
+            )
+        }
+
         item { SectionHeading("Android Restrictions & Our Alternatives") }
 
         item {

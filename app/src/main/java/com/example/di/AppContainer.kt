@@ -2,6 +2,7 @@ package com.example.di
 
 import android.content.Context
 import com.example.core.AccessibilityActionExecutor
+import com.example.core.AppUpdater
 import com.example.core.AutomationRecorder
 import com.example.core.GestureRecognitionEngine
 import com.example.core.HapticAudioEngine
@@ -38,6 +39,7 @@ class AppContainer(context: Context) {
     val hapticAudioEngine = HapticAudioEngine(appContext)
     val gestureRecognitionEngine = GestureRecognitionEngine()
     val automationRecorder = AutomationRecorder()
+    val appUpdater = AppUpdater(appContext, ttsManager)
 
     private val _currentSpeechSettings = MutableStateFlow(SpeechSettings())
     val currentSpeechSettings: StateFlow<SpeechSettings> = _currentSpeechSettings.asStateFlow()
@@ -104,6 +106,7 @@ class AppContainer(context: Context) {
                 hapticAudioEngine.hapticsEnabled = settings.hapticEnabled
                 hapticAudioEngine.soundEnabled = settings.soundFeedbackEnabled
                 voiceCommandManager.updateConfig(_currentVoiceCommands.value, settings.wakeWord)
+                ScreenReaderAccessibilityService.activeService.value?.applyExploreByTouchFlag(settings.exploreByTouchEnabled)
             }
         }
         appScope.launch {

@@ -19,6 +19,7 @@ import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
 import com.example.data.model.TouchRecordAction
 import com.example.data.model.VoiceCommandBinding
+import com.example.core.UpdateUiState
 import com.example.service.ScreenReaderAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -54,6 +55,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val hapticAudioEngine = container.hapticAudioEngine
     val gestureRecognitionEngine = container.gestureRecognitionEngine
+    val updateState: StateFlow<UpdateUiState> = container.appUpdater.state
+    val currentVersionLabel: String = container.appUpdater.getCurrentVersionInfo().let { (code, name) ->
+        "Version $name (Build $code)"
+    }
 
     private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppItem>> = _installedApps.asStateFlow()
@@ -303,5 +308,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.ttsManager.speak("Could not import that file.")
             }
         }
+    }
+
+    // ---- In-App Updater ----
+    fun checkForUpdate() {
+        viewModelScope.launch {
+            container.appUpdater.checkForUpdate()
+        }
+    }
+
+    fun downloadAndInstallUpdate(update: UpdateUiState.UpdateAvailable) {
+        viewModelScope.launch {
+            container.appUpdater.downloadAndInstall(update)
+        }
+    }
+
+    fun installDownloadedApk(apkFile: File) {
+        container.appUpdater.launchInstaller(apkFile)
+    }
+
+    fun openInstallUnknownAppsSettings() {
+        container.appUpdater.openInstallUnknownAppsSettings()
     }
 }

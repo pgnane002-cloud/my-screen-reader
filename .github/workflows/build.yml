@@ -1,4 +1,4 @@
-name: Build Android Debug APK
+name: Build & Release Android APK
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -27,9 +30,15 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Generate temporary debug keystore
+      - name: Restore fixed debug keystore from secret
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            echo "Restored fixed signing keystore from DEBUG_KEYSTORE_BASE64 secret."
+          else
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not set yet! Generating temporary keystore. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so future APKs share the same signature and can update over existing installs."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -40,13 +49,41 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:" || true
+
+      - name: Read versionCode and versionName from app/build.gradle.kts
+        id: version
+        run: |
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $VERSION_NAME (versionCode=$VERSION_CODE)"
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Debug APK artifact
+      - name: Copy APK as MyScreenReader.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk MyScreenReader.apk
+
+      - name: Upload Debug APK artifact (backup)
         uses: actions/upload-artifact@v4
         with:
           name: MyScreenReader-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: MyScreenReader.apk
           retention-days: 30
+
+      - name: Publish GitHub Release with MyScreenReader.apk
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: MyScreenReader v${{ steps.version.outputs.name }} (Build ${{ steps.version.outputs.code }})
+          body: |
+            Automatic build of MyScreenReader v${{ steps.version.outputs.name }} (versionCode ${{ steps.version.outputs.code }}).
+            Tap "Check for Update" inside the app Settings tab to download and install automatically, or download `MyScreenReader.apk` directly below.
+          files: MyScreenReader.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

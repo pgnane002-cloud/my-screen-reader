@@ -16,12 +16,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsVoice
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,12 +40,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.UpdateUiState
 import com.example.data.model.SpeechLanguage
 import com.example.ui.MainViewModel
 import com.example.ui.components.AccessibleActionCard
 import com.example.ui.components.SectionHeading
+import com.example.ui.theme.StatusActiveGreen
 
 @Composable
 fun SettingsScreen(
@@ -52,6 +62,7 @@ fun SettingsScreen(
     val settings by viewModel.speechSettings.collectAsStateWithLifecycle()
     val teluguAvailable by viewModel.teluguAvailable.collectAsStateWithLifecycle()
     val ttsStatus by viewModel.ttsEngineStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val currentLang = SpeechLanguage.fromCode(settings.languageCode)
 
     LazyColumn(
@@ -69,11 +80,24 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = ttsStatus,
+                    text = "${viewModel.currentVersionLabel} • $ttsStatus",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        item { SectionHeading("App Updates") }
+
+        item {
+            AppUpdateCard(
+                currentVersionLabel = viewModel.currentVersionLabel,
+                state = updateState,
+                onCheckForUpdate = viewModel::checkForUpdate,
+                onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                onOpenInstallPermission = viewModel::openInstallUnknownAppsSettings,
+                onInstallFile = viewModel::installDownloadedApk
+            )
         }
 
         item { SectionHeading("Speech Voice & Language") }
@@ -280,6 +304,230 @@ fun SettingsScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun AppUpdateCard(
+    currentVersionLabel: String,
+    state: UpdateUiState,
+    onCheckForUpdate: () -> Unit,
+    onDownloadAndInstall: (UpdateUiState.UpdateAvailable) -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onInstallFile: (java.io.File) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (state is UpdateUiState.UpdateAvailable || state is UpdateUiState.NeedsInstallPermission) 2.dp else 1.dp,
+            color = when (state) {
+                is UpdateUiState.UpdateAvailable -> MaterialTheme.colorScheme.primary
+                is UpdateUiState.UpToDate -> StatusActiveGreen.copy(alpha = 0.6f)
+                is UpdateUiState.Error -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = when (state) {
+                        is UpdateUiState.UpToDate -> Icons.Rounded.CheckCircle
+                        is UpdateUiState.Error -> Icons.Rounded.ErrorOutline
+                        else -> Icons.Rounded.SystemUpdate
+                    },
+                    contentDescription = null,
+                    tint = when (state) {
+                        is UpdateUiState.UpToDate -> StatusActiveGreen
+                        is UpdateUiState.Error -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                )
+                Spacer(Modifier.padding(horizontal = 6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "MyScreenReader Update",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Installed: $currentVersionLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            when (state) {
+                UpdateUiState.Idle -> {
+                    Text(
+                        text = "Check GitHub Releases directly to download and install the newest version.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                UpdateUiState.Checking -> {
+                    Text(
+                        text = "Checking for updates...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateUiState.UpToDate -> {
+                    Text(
+                        text = "You are up to date (Version ${state.currentVersionName}, Build ${state.currentVersionCode}).",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = StatusActiveGreen
+                    )
+                }
+                is UpdateUiState.UpdateAvailable -> {
+                    Text(
+                        text = "New version available: ${state.tagName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (state.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = state.releaseNotes.take(240),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.sizeBytes > 0L) {
+                        val mb = state.sizeBytes / (1024f * 1024f)
+                        Text(
+                            text = "Download size: ${String.format("%.1f", mb)} MB",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { onDownloadAndInstall(state) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .testTag("settings_download_install_update_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(
+                            text = "Download and Install Update",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    Text(
+                        text = "Downloading update: ${state.percent}%",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    LinearProgressIndicator(
+                        progress = { (state.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                    )
+                    Text(
+                        text = "Progress is spoken aloud at 25%, 50%, 75%, and 100%.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                is UpdateUiState.NeedsInstallPermission -> {
+                    Text(
+                        text = "Permission needed: Allow MyScreenReader to install app updates.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Tap Open Install Permission below, switch Allow from this source ON, then come back and tap Install Update.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenInstallPermission,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("settings_open_install_permission_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Open Install Permission", style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = { onInstallFile(state.apkFile) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("settings_retry_install_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Install Update", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                is UpdateUiState.ReadyToInstall -> {
+                    Text(
+                        text = "Update downloaded! Follow the Android screen to tap Update or Install.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = StatusActiveGreen
+                    )
+                    Button(
+                        onClick = { onInstallFile(state.apkFile) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("settings_install_downloaded_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Open Installer Again", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+            }
+
+            if (state !is UpdateUiState.Checking && state !is UpdateUiState.Downloading) {
+                if (state is UpdateUiState.UpdateAvailable) {
+                    OutlinedButton(
+                        onClick = onCheckForUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("settings_check_update_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Check Again", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    Button(
+                        onClick = onCheckForUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .testTag("settings_check_update_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text("Check for Update", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
     }
 }
 

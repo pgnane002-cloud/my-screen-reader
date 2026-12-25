@@ -63,20 +63,51 @@ MyScreenReader/
 1. Export or unzip this project folder on your computer (or push directly using Git / AI Studio GitHub button).
 2. On your GitHub repository page, click **uploading an existing file**, drag all files and folders (make sure `.github/workflows/build.yml` is included), and click **Commit changes**.
 
-### 3. Build & Download Your APK
-1. Open your repository on GitHub and click the **Actions** tab.
-2. Click the workflow run named **Build Android Debug APK**.
-3. Wait about 3–5 minutes until it shows a green checkmark.
-4. Scroll to **Artifacts** and click **MyScreenReader-debug-apk** to download the `.zip` file.
-5. Unzip it to get `app-debug.apk`.
+### 3. One-Time Setup: Fixed Signing Key (`DEBUG_KEYSTORE_BASE64`)
+So every future APK has the exact same signature and can **update cleanly over your installed app without uninstalling**, create one fixed debug keystore once and store it in GitHub Secrets:
 
-### 4. Install on Your Android Phone
-1. Copy `app-debug.apk` to your phone.
-2. Tap it to install. If Android asks, allow **Install unknown apps** for your file manager/browser.
-3. Open **MyScreenReader**.
+1. On any computer (or terminal with Java/JDK installed), run:
+   ```bash
+   keytool -genkeypair -v \
+     -keystore debug.keystore \
+     -storepass android \
+     -alias androiddebugkey \
+     -keypass android \
+     -keyalg RSA \
+     -keysize 2048 \
+     -validity 10000 \
+     -dname "CN=Android Debug,O=Android,C=US"
+   ```
+2. Convert `debug.keystore` into a single-line base64 string:
+   - **Linux / macOS**:
+     ```bash
+     base64 -w 0 debug.keystore > debug.keystore.b64
+     ```
+     *(On macOS, use `base64 -i debug.keystore | tr -d '\n' > debug.keystore.b64`.)*
+   - **Windows PowerShell**:
+     ```powershell
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes("debug.keystore")) | Set-Content debug.keystore.b64
+     ```
+3. Open your GitHub repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+4. Name: `DEBUG_KEYSTORE_BASE64`
+5. Secret value: paste the full contents of `debug.keystore.b64`, then click **Add secret**.
+6. Keep your `debug.keystore` file private (never commit it to GitHub).
 
-### 5. Turn On the Accessibility Service
+### 4. Automatic Release & First Install
+1. Open your repository on GitHub and click **Actions** → **Build & Release Android APK**.
+2. Wait 3–5 minutes for the green checkmark.
+3. On the right side of your repo page, click **Releases** → latest release (e.g. `v2`).
+4. Download **`MyScreenReader.apk`** directly (no ZIP needed!). The Actions artifact is also kept as a backup.
+5. Install `MyScreenReader.apk` on your phone (allow **Install unknown apps** if asked).
+
+### 5. Easy In-App Updates (No More Manual Downloads!)
+1. Whenever a new release is pushed (with `versionCode` increased by 1 in `app/build.gradle.kts` and `versionName` updated), GitHub Actions automatically creates tag `v<versionCode>` with `MyScreenReader.apk`.
+2. Open **MyScreenReader** → **Settings** tab → tap **Check for Update**.
+3. The app checks `https://api.github.com/repos/pgnane002-cloud/my-screen-reader/releases/latest`, speaks the result aloud, and shows **Download and Install Update** if a newer build exists.
+4. Progress is spoken at **25%, 50%, 75%, and 100%**, then the Android installer opens automatically.
+
+### 6. Turn On the Accessibility Service
 1. On the **Home** screen, tap **Turn On MyScreenReader**.
 2. In Phone Settings → **Accessibility** → **Installed apps** (or Downloaded apps), tap **MyScreenReader**.
 3. Switch **Use MyScreenReader** **ON** and tap **Allow**.
-4. *(Optional)* Return to the app and open **Permissions & Limits** to allow Camera, Microphone, Location, and Contacts.
+4. *(Optional)* Return to the app and open **Permissions & Limits** to allow Camera, Microphone, Location, Contacts, and Install App Updates.
