@@ -23,14 +23,18 @@ data class SpeechSettings(
     val exploreByTouchEnabled: Boolean = true,
     val wakeWord: String = "reader",
     val forceHighContrastDark: Boolean = true,
-    val obstacleSensitivity: Float = 0.65f
+    val obstacleSensitivity: Float = 0.65f,
+    val ttsEnginePackage: String = "",
+    val ttsVoiceName: String = ""
 )
 
 @JsonClass(generateAdapter = true)
 data class UserProfileBackup(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAtMs: Long = System.currentTimeMillis(),
     val speechSettings: SpeechSettings = SpeechSettings(),
+    val soundFeedbackSettings: SoundFeedbackSettings = SoundFeedbackSettings(),
+    val focusSettings: FocusSettings = FocusSettings(),
     val gestureBindings: List<GestureBinding> = emptyList(),
     val voiceCommands: List<VoiceCommandBinding> = emptyList(),
     val routines: List<AutomationRoutine> = emptyList()

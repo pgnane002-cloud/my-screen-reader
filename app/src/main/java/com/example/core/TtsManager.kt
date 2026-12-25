@@ -1,23 +1,35 @@
 package com.example.core
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
+import com.example.data.model.TtsEngineOption
+import com.example.data.model.TtsVoiceOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
 class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
     private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tts: TextToSpeech? = null
     private var isReady = false
     private var currentSettings = SpeechSettings()
+    private var activeEnginePackage: String = ""
 
     private val _lastSpokenText = MutableStateFlow("Ready to speak")
     val lastSpokenText: StateFlow<String> = _lastSpokenText.asStateFlow()
@@ -31,8 +43,38 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private val _engineStatus = MutableStateFlow("Starting speech voice...")
     val engineStatus: StateFlow<String> = _engineStatus.asStateFlow()
 
+    private val _availableEngines = MutableStateFlow<List<TtsEngineOption>>(emptyList())
+    val availableEngines: StateFlow<List<TtsEngineOption>> = _availableEngines.asStateFlow()
+
+    private val _availableVoices = MutableStateFlow<List<TtsVoiceOption>>(emptyList())
+    val availableVoices: StateFlow<List<TtsVoiceOption>> = _availableVoices.asStateFlow()
+
+    private val _currentEngineLabel = MutableStateFlow("System Default")
+    val currentEngineLabel: StateFlow<String> = _currentEngineLabel.asStateFlow()
+
     init {
-        tts = TextToSpeech(appContext, this)
+        initEngine("")
+    }
+
+    private fun initEngine(enginePackage: String) {
+        val prev = tts
+        tts = null
+        isReady = false
+        runCatching {
+            prev?.stop()
+            prev?.shutdown()
+        }
+        activeEnginePackage = enginePackage
+        _engineStatus.value = if (enginePackage.isBlank()) {
+            "Starting default speech engine..."
+        } else {
+            "Switching speech engine..."
+        }
+        tts = if (enginePackage.isBlank()) {
+            TextToSpeech(appContext, this)
+        } else {
+            TextToSpeech(appContext, this, enginePackage)
+        }
     }
 
     override fun onInit(status: Int) {
@@ -56,56 +98,213 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     _isSpeaking.value = false
                 }
             })
+            refreshEnginesAndVoices()
             checkLanguageSupport()
-            applySettings(currentSettings)
-            _engineStatus.value = "Speech voice ready"
+            applySettingsInternal(currentSettings)
         } else {
             isReady = false
-            _engineStatus.value = "No speech voice installed on this device"
+            // If a custom engine failed to start, fall back cleanly to system default
+            if (activeEnginePackage.isNotBlank()) {
+                _engineStatus.value = "Selected engine failed to start. Returning to default engine."
+                initEngine("")
+            } else {
+                _engineStatus.value = "No speech voice installed on this device"
+            }
         }
+    }
+
+    fun refreshEnginesAndVoices() {
+        val engine = tts
+        val discovered = linkedMapOf<String, TtsEngineOption>()
+        runCatching {
+            engine?.engines?.forEach { info ->
+                if (!info.name.isNullOrBlank()) {
+                    discovered[info.name] = TtsEngineOption(
+                        packageName = info.name,
+                        label = info.label?.takeIf { it.isNotBlank() } ?: info.name
+                    )
+                }
+            }
+        }
+        runCatching {
+            val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+            val resolved = appContext.packageManager.queryIntentServices(intent, PackageManager.MATCH_ALL)
+            resolved.forEach { ri ->
+                val pkg = ri.serviceInfo?.packageName.orEmpty()
+                if (pkg.isNotBlank() && !discovered.containsKey(pkg)) {
+                    val label = ri.loadLabel(appContext.packageManager).toString().ifBlank { pkg }
+                    discovered[pkg] = TtsEngineOption(pkg, label)
+                }
+            }
+        }
+        _availableEngines.value = discovered.values.sortedBy { it.label.lowercase() }
+
+        val effectivePkg = activeEnginePackage.ifBlank { engine?.defaultEngine.orEmpty() }
+        _currentEngineLabel.value = discovered[effectivePkg]?.label
+            ?: if (effectivePkg.isBlank()) "System Default" else effectivePkg
+
+        val voiceList = mutableListOf<TtsVoiceOption>()
+        runCatching {
+            engine?.voices?.forEach { v: Voice ->
+                val loc = v.locale ?: return@forEach
+                val tag = loc.toLanguageTag()
+                val lang = loc.language.lowercase()
+                val isTe = lang == "te"
+                val isEn = lang == "en"
+                if (isTe || isEn || voiceList.size < 40) {
+                    val offline = !v.isNetworkConnectionRequired
+                    val region = loc.displayCountry.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    val label = "${loc.displayLanguage}$region • ${v.name.substringAfterLast('-')}"
+                    voiceList.add(
+                        TtsVoiceOption(
+                            name = v.name,
+                            localeTag = tag,
+                            displayName = label,
+                            isTelugu = isTe,
+                            isEnglish = isEn,
+                            isOffline = offline
+                        )
+                    )
+                }
+            }
+        }
+        _availableVoices.value = voiceList.sortedWith(
+            compareByDescending<TtsVoiceOption> { it.isTelugu }
+                .thenByDescending { it.isEnglish }
+                .thenByDescending { it.isOffline }
+                .thenBy { it.displayName.lowercase() }
+        )
     }
 
     private fun checkLanguageSupport() {
         val teResult = tts?.isLanguageAvailable(Locale("te", "IN")) ?: TextToSpeech.LANG_MISSING_DATA
-        _teluguAvailable.value = teResult >= TextToSpeech.LANG_AVAILABLE
+        val hasTeluguVoice = _availableVoices.value.any { it.isTelugu }
+        _teluguAvailable.value = teResult >= TextToSpeech.LANG_AVAILABLE || hasTeluguVoice
     }
 
     fun applySettings(settings: SpeechSettings) {
+        val previousEngine = currentSettings.ttsEnginePackage
         currentSettings = settings
+        if (settings.ttsEnginePackage != previousEngine) {
+            initEngine(settings.ttsEnginePackage)
+            return
+        }
+        applySettingsInternal(settings)
+    }
+
+    private fun applySettingsInternal(settings: SpeechSettings) {
         val engine = tts ?: return
         if (!isReady) return
-        val locale = when (SpeechLanguage.fromCode(settings.languageCode)) {
-            SpeechLanguage.TELUGU -> Locale("te", "IN")
-            SpeechLanguage.ENGLISH -> Locale.US
-        }
-        val langResult = engine.setLanguage(locale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            // Fall back safely to English while informing UI status
-            if (locale.language == "te") {
-                _teluguAvailable.value = false
-                _engineStatus.value = "Telugu voice pack missing; using English. Install Telugu in Phone TTS Settings."
+
+        // Prefer explicitly picked voice if it exists on this engine
+        var appliedCustomVoice = false
+        if (settings.ttsVoiceName.isNotBlank()) {
+            val match = runCatching {
+                engine.voices?.firstOrNull { it.name == settings.ttsVoiceName }
+            }.getOrNull()
+            if (match != null) {
+                val res = runCatching { engine.voice = match }.isSuccess
+                if (res) {
+                    appliedCustomVoice = true
+                    _engineStatus.value = "${_currentEngineLabel.value} • ${match.locale.displayLanguage}"
+                }
             }
-            engine.setLanguage(Locale.US)
-        } else {
-            _engineStatus.value = if (locale.language == "te") {
-                "Speaking in Telugu (తెలుగు)"
+        }
+
+        if (!appliedCustomVoice) {
+            val locale = when (SpeechLanguage.fromCode(settings.languageCode)) {
+                SpeechLanguage.TELUGU -> Locale("te", "IN")
+                SpeechLanguage.ENGLISH -> Locale.US
+            }
+            val langResult = engine.setLanguage(locale)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                if (locale.language == "te") {
+                    _teluguAvailable.value = false
+                    _engineStatus.value = "${_currentEngineLabel.value} • Telugu pack missing, using English"
+                } else {
+                    _engineStatus.value = "${_currentEngineLabel.value} • Ready"
+                }
+                engine.setLanguage(Locale.US)
             } else {
-                "Speaking in English"
+                _engineStatus.value = if (locale.language == "te") {
+                    "${_currentEngineLabel.value} • Telugu (తెలుగు)"
+                } else {
+                    "${_currentEngineLabel.value} • English"
+                }
             }
         }
+
         engine.setSpeechRate(settings.speechRate.coerceIn(0.4f, 2.5f))
         engine.setPitch(settings.speechPitch.coerceIn(0.5f, 2.0f))
     }
 
-    fun speak(text: String, flushQueue: Boolean = true, recordAsLast: Boolean = true) {
+    fun speak(
+        text: String,
+        flushQueue: Boolean = true,
+        recordAsLast: Boolean = true,
+        delayMs: Long = 0L
+    ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
         if (recordAsLast) _lastSpokenText.value = cleaned
+        if (delayMs > 0L) {
+            scope.launch {
+                delay(delayMs)
+                speakNow(cleaned, flushQueue)
+            }
+        } else {
+            speakNow(cleaned, flushQueue)
+        }
+    }
+
+    private fun speakNow(cleaned: String, flushQueue: Boolean) {
         val engine = tts
         if (engine == null || !isReady) return
         val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         val params = Bundle()
         engine.speak(cleaned, queueMode, params, UUID.randomUUID().toString())
+    }
+
+    /**
+     * Speaks both a Telugu sentence and an English sentence so the user can test
+     * the chosen TTS engine & voice immediately.
+     */
+    fun speakBilingualTest() {
+        val engine = tts
+        if (engine == null || !isReady) return
+        val savedVoice = engine.voice
+        val savedLang = engine.language
+        val englishText = "Hello! MyScreenReader is testing this speech voice in English."
+        val teluguText = "నమస్కారం! మై స్క్రీన్ రీడర్ తెలుగు భాషను పరీక్షిస్తోంది."
+
+        // Speak English first
+        engine.setLanguage(Locale.US)
+        speakNow(englishText, flushQueue = true)
+
+        // Attempt Telugu sentence cleanly after English
+        val teResult = engine.isLanguageAvailable(Locale("te", "IN"))
+        if (teResult >= TextToSpeech.LANG_AVAILABLE) {
+            scope.launch {
+                delay(2400L)
+                engine.setLanguage(Locale("te", "IN"))
+                speakNow(teluguText, flushQueue = false)
+                delay(2600L)
+                // Restore configured voice/language
+                if (savedVoice != null) {
+                    runCatching { engine.voice = savedVoice }
+                } else if (savedLang != null) {
+                    runCatching { engine.setLanguage(savedLang) }
+                }
+                applySettingsInternal(currentSettings)
+            }
+        } else {
+            scope.launch {
+                delay(2200L)
+                speakNow("Telugu voice is not installed on this engine. Please install Telugu voice data or choose another engine.", flushQueue = false)
+                applySettingsInternal(currentSettings)
+            }
+        }
+        _lastSpokenText.value = "$englishText / $teluguText"
     }
 
     fun speakSequence(items: List<String>) {

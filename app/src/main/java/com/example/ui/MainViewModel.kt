@@ -10,14 +10,24 @@ import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.CameraExploreMode
 import com.example.data.model.ContactPersonItem
+import com.example.data.model.CustomSoundScheme
+import com.example.data.model.EarconToneSpec
+import com.example.data.model.EarconType
+import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
 import com.example.data.model.GestureType
 import com.example.data.model.InstalledAppItem
+import com.example.data.model.NavigationMode
 import com.example.data.model.RecordedTouchEvent
 import com.example.data.model.RoutineStep
+import com.example.data.model.ScreenStopSummary
+import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
 import com.example.data.model.TouchRecordAction
+import com.example.data.model.TtsEngineOption
+import com.example.data.model.TtsVoiceOption
+import com.example.data.model.VibrationStyle
 import com.example.data.model.VoiceCommandBinding
 import com.example.core.UpdateUiState
 import com.example.service.ScreenReaderAccessibilityService
@@ -37,14 +47,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as MyScreenReaderApp).container
 
     val speechSettings: StateFlow<SpeechSettings> = container.currentSpeechSettings
+    val soundFeedbackSettings: StateFlow<SoundFeedbackSettings> = container.currentSoundFeedbackSettings
+    val focusSettings: StateFlow<FocusSettings> = container.currentFocusSettings
     val gestureBindings: StateFlow<Map<String, GestureBinding>> = container.currentGestureBindings
     val voiceCommands: StateFlow<List<VoiceCommandBinding>> = container.currentVoiceCommands
     val routines: StateFlow<List<AutomationRoutine>> = container.currentRoutines
     val isServiceRunning: StateFlow<Boolean> = ScreenReaderAccessibilityService.isRunning
+    val currentNavMode: StateFlow<NavigationMode> = ScreenReaderAccessibilityService.currentNavMode
+    val screenOverviewStops: StateFlow<List<ScreenStopSummary>> = ScreenReaderAccessibilityService.screenOverviewStops
     val lastSpokenText: StateFlow<String> = container.ttsManager.lastSpokenText
     val isSpeaking: StateFlow<Boolean> = container.ttsManager.isSpeaking
     val ttsEngineStatus: StateFlow<String> = container.ttsManager.engineStatus
     val teluguAvailable: StateFlow<Boolean> = container.ttsManager.teluguAvailable
+    val availableTtsEngines: StateFlow<List<TtsEngineOption>> = container.ttsManager.availableEngines
+    val availableTtsVoices: StateFlow<List<TtsVoiceOption>> = container.ttsManager.availableVoices
+    val currentTtsEngineLabel: StateFlow<String> = container.ttsManager.currentEngineLabel
     val isListeningVoice: StateFlow<Boolean> = container.voiceCommandManager.isListening
     val voiceStatusMessage: StateFlow<String> = container.voiceCommandManager.statusMessage
     val lastHeardVoice: StateFlow<String> = container.voiceCommandManager.lastHeardText
@@ -52,8 +69,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recordedEvents: StateFlow<List<RecordedTouchEvent>> = container.automationRecorder.recordedEvents
     val windowBrightness: StateFlow<Float> = container.windowBrightness
     val openCameraModeEvents: SharedFlow<CameraExploreMode> = container.actionExecutor.openCameraModeEvents
+    val openScreenOverviewEvents: SharedFlow<Unit> = container.actionExecutor.openScreenOverviewEvents
 
     val hapticAudioEngine = container.hapticAudioEngine
+    val earconSoundEngine = container.earconSoundEngine
     val gestureRecognitionEngine = container.gestureRecognitionEngine
     val updateState: StateFlow<UpdateUiState> = container.appUpdater.state
     val currentVersionLabel: String = container.appUpdater.getCurrentVersionInfo().let { (code, name) ->
@@ -329,5 +348,141 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openInstallUnknownAppsSettings() {
         container.appUpdater.openInstallUnknownAppsSettings()
+    }
+
+    // ---- Sound Feedback (Earcons) ----
+    fun updateSoundFeedbackSettings(transform: (SoundFeedbackSettings) -> SoundFeedbackSettings) {
+        val next = transform(soundFeedbackSettings.value)
+        viewModelScope.launch {
+            container.preferencesRepository.saveSoundFeedbackSettings(next)
+        }
+    }
+
+    fun playEarconPreview(type: EarconType, sliderValue: Float? = null) {
+        container.earconSoundEngine.play(type, sliderValue = sliderValue, forcePlay = true)
+    }
+
+    fun previewToneSpec(spec: EarconToneSpec, vibrationStyle: VibrationStyle = VibrationStyle.NONE) {
+        container.earconSoundEngine.previewSpec(spec, vibrationStyle)
+    }
+
+    fun previewCustomAudioUri(uriString: String) {
+        container.earconSoundEngine.previewAudioUri(uriString)
+    }
+
+    fun saveCustomSoundScheme(scheme: CustomSoundScheme, makeActive: Boolean = true) {
+        viewModelScope.launch {
+            container.preferencesRepository.saveCustomSoundScheme(scheme, makeActive)
+            _feedbackMessage.tryEmit("Saved sound scheme: ${scheme.name}")
+            container.ttsManager.speak("Saved sound scheme ${scheme.name}")
+        }
+    }
+
+    fun deleteCustomSoundScheme(schemeId: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.deleteCustomSoundScheme(schemeId)
+            _feedbackMessage.tryEmit("Sound scheme deleted.")
+            container.ttsManager.speak("Sound scheme deleted.")
+        }
+    }
+
+    fun shareSoundScheme(scheme: CustomSoundScheme) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val json = container.preferencesRepository.exportSoundSchemeJson(scheme)
+            val safeName = scheme.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "custom" }
+            val file = withContext(Dispatchers.IO) {
+                val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+                File(dir, "sound_scheme_$safeName.json").apply { writeText(json) }
+            }
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "MyScreenReader Sound Scheme: ${scheme.name}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                ctx.startActivity(Intent.createChooser(shareIntent, "Export Sound Scheme").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                _feedbackMessage.tryEmit("Could not open share menu.")
+            }
+        }
+    }
+
+    fun importSoundSchemeJson(json: String) {
+        viewModelScope.launch {
+            val result = container.preferencesRepository.importSoundSchemeJson(json)
+            result.onSuccess { scheme ->
+                _feedbackMessage.tryEmit("Imported sound scheme: ${scheme.name}")
+                container.ttsManager.speak("Imported sound scheme ${scheme.name}")
+            }.onFailure { err ->
+                _feedbackMessage.tryEmit("Scheme import failed: ${err.message}")
+                container.ttsManager.speak("Could not import that sound scheme file.")
+            }
+        }
+    }
+
+    // ---- Focus Detail & Navigation Modes ----
+    fun updateFocusSettings(transform: (FocusSettings) -> FocusSettings) {
+        val next = transform(focusSettings.value)
+        viewModelScope.launch {
+            container.preferencesRepository.saveFocusSettings(next)
+            ScreenReaderAccessibilityService.activeService.value?.applyFocusSettings(next)
+        }
+    }
+
+    fun setNavigationMode(mode: NavigationMode) {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.setNavigationMode(mode)
+        } else {
+            container.ttsManager.speak("Mode selected: ${mode.displayName}. Turn on MyScreenReader to use it in other apps.")
+        }
+    }
+
+    fun refreshScreenOverview() {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.refreshScreenOverviewStops()
+        } else {
+            container.ttsManager.speak("Turn on MyScreenReader in Accessibility Settings to inspect screen items.")
+        }
+    }
+
+    fun speakScreenOverview() {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.speakScreenOverview()
+        } else {
+            container.ttsManager.speak("Turn on MyScreenReader in Accessibility Settings first.")
+        }
+    }
+
+    fun speakWhereAmI() {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.speakWhereAmI()
+        } else {
+            container.ttsManager.speak("Turn on MyScreenReader in Accessibility Settings first.")
+        }
+    }
+
+    fun jumpToScreenStop(summary: ScreenStopSummary) {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.jumpToStop(summary)
+        } else {
+            container.ttsManager.speak(summary.label)
+        }
+    }
+
+    // ---- Voice & TTS Engine ----
+    fun refreshTtsEngines() {
+        container.ttsManager.refreshEnginesAndVoices()
+    }
+
+    fun speakBilingualTtsTest() {
+        container.ttsManager.speakBilingualTest()
     }
 }

@@ -46,10 +46,14 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
+import com.example.ui.screens.FocusDetailScreen
 import com.example.ui.screens.GesturesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsScreen
+import com.example.ui.screens.ScreenOverviewScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SoundFeedbackScreen
+import com.example.ui.screens.VoiceEngineScreen
 
 object Routes {
     const val HOME = "home"
@@ -58,7 +62,19 @@ object Routes {
     const val CAMERA = "camera"
     const val SETTINGS = "settings"
     const val PERMISSIONS = "permissions"
+    const val SOUND_FEEDBACK = "sound_feedback"
+    const val FOCUS_DETAIL = "focus_detail"
+    const val VOICE_ENGINE = "voice_engine"
+    const val SCREEN_OVERVIEW = "screen_overview"
 }
+
+private val secondaryRoutes = setOf(
+    Routes.PERMISSIONS,
+    Routes.SOUND_FEEDBACK,
+    Routes.FOCUS_DETAIL,
+    Routes.VOICE_ENGINE,
+    Routes.SCREEN_OVERVIEW
+)
 
 private data class NavTab(
     val route: String,
@@ -99,6 +115,15 @@ fun AppNavigation(viewModel: MainViewModel) {
         }
     }
 
+    // Open interactive Screen Overview list when triggered by gesture or voice
+    LaunchedEffect(Unit) {
+        viewModel.openScreenOverviewEvents.collect {
+            navController.navigate(Routes.SCREEN_OVERVIEW) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     fun navigateTab(route: String) {
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -115,7 +140,7 @@ fun AppNavigation(viewModel: MainViewModel) {
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail && currentDestination?.route != Routes.PERMISSIONS) {
+                if (!useRail && currentDestination?.route !in secondaryRoutes) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface
                     ) {
@@ -143,7 +168,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail && currentDestination?.route != Routes.PERMISSIONS) {
+                if (useRail && currentDestination?.route !in secondaryRoutes) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface
                     ) {
@@ -204,13 +229,49 @@ fun AppNavigation(viewModel: MainViewModel) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 SettingsScreen(
                                     viewModel = viewModel,
-                                    onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) }
+                                    onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
+                                    onOpenSoundFeedback = { navController.navigate(Routes.SOUND_FEEDBACK) },
+                                    onOpenFocusDetail = { navController.navigate(Routes.FOCUS_DETAIL) },
+                                    onOpenVoiceEngine = { navController.navigate(Routes.VOICE_ENGINE) },
+                                    onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) }
                                 )
                             }
                         }
                         composable(Routes.PERMISSIONS) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 PermissionsScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.SOUND_FEEDBACK) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                SoundFeedbackScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.FOCUS_DETAIL) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                FocusDetailScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.VOICE_ENGINE) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                VoiceEngineScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.SCREEN_OVERVIEW) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                ScreenOverviewScreen(
                                     viewModel = viewModel,
                                     onBack = { navController.popBackStack() }
                                 )

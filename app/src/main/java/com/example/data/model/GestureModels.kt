@@ -148,11 +148,16 @@ enum class BuiltInAction(
     DELETE_WORD("delete_word", "Delete Word", "Remove the whole word before the cursor", ActionCategory.EDITING),
     VOICE_TYPING("voice_typing", "Start Voice Typing", "Speak words to type them on screen", ActionCategory.EDITING),
 
-    // Tactile Camera shortcuts
+    // Tactile Camera & Screen Exploration shortcuts
     OPEN_TACTILE_OBJECTS("open_tactile_objects", "Feel Objects Around Me", "Open camera touch mode to feel shapes", ActionCategory.EXPLORE),
     OPEN_OBSTACLE_GUIDE("open_obstacle_guide", "Start Walking Guide", "Warn left and right obstacles with sound", ActionCategory.EXPLORE),
     OPEN_BOOK_READER("open_book_reader", "Read a Printed Book", "Scan a page and read or touch words aloud", ActionCategory.EXPLORE),
-    NEARBY_PLACES("nearby_places", "Speak Nearby Info", "Read area details around your location", ActionCategory.EXPLORE);
+    NEARBY_PLACES("nearby_places", "Speak Nearby Info", "Read area details around your location", ActionCategory.EXPLORE),
+    NEXT_NAV_MODE("next_nav_mode", "Next Reading Mode", "Switch swipe mode: headings, buttons, links, controls, words", ActionCategory.NAVIGATION),
+    PREV_NAV_MODE("prev_nav_mode", "Previous Reading Mode", "Go back to the previous reading mode", ActionCategory.NAVIGATION),
+    SCREEN_OVERVIEW("screen_overview", "Screen Overview", "Speak counts of buttons, headings, links, and edit boxes without moving focus", ActionCategory.EXPLORE),
+    OPEN_SCREEN_OVERVIEW_LIST("open_screen_overview", "Browse Screen List", "Open a simple list of all buttons and headings to jump directly", ActionCategory.EXPLORE),
+    WHERE_AM_I("where_am_i", "Where Am I on Screen", "Speak app name, screen title, focused item, type, and position", ActionCategory.EXPLORE);
 
     companion object {
         fun fromId(id: String): BuiltInAction? = entries.find { it.id == id }
@@ -195,10 +200,10 @@ object DefaultBindings {
         GestureType.DOUBLE_TAP_HOLD.id to GestureBinding(GestureType.DOUBLE_TAP_HOLD.id, BuiltInAction.VOICE_TYPING.id),
         GestureType.SWIPE_RIGHT.id to GestureBinding(GestureType.SWIPE_RIGHT.id, BuiltInAction.NEXT_ITEM.id),
         GestureType.SWIPE_LEFT.id to GestureBinding(GestureType.SWIPE_LEFT.id, BuiltInAction.PREVIOUS_ITEM.id),
-        GestureType.SWIPE_UP.id to GestureBinding(GestureType.SWIPE_UP.id, BuiltInAction.SCROLL_UP.id),
-        GestureType.SWIPE_DOWN.id to GestureBinding(GestureType.SWIPE_DOWN.id, BuiltInAction.SCROLL_DOWN.id),
-        GestureType.SWIPE_UP_DOWN.id to GestureBinding(GestureType.SWIPE_UP_DOWN.id, BuiltInAction.FIRST_ITEM.id),
-        GestureType.SWIPE_DOWN_UP.id to GestureBinding(GestureType.SWIPE_DOWN_UP.id, BuiltInAction.LAST_ITEM.id),
+        GestureType.SWIPE_UP.id to GestureBinding(GestureType.SWIPE_UP.id, BuiltInAction.PREV_NAV_MODE.id),
+        GestureType.SWIPE_DOWN.id to GestureBinding(GestureType.SWIPE_DOWN.id, BuiltInAction.NEXT_NAV_MODE.id),
+        GestureType.SWIPE_UP_DOWN.id to GestureBinding(GestureType.SWIPE_UP_DOWN.id, BuiltInAction.SCREEN_OVERVIEW.id),
+        GestureType.SWIPE_DOWN_UP.id to GestureBinding(GestureType.SWIPE_DOWN_UP.id, BuiltInAction.WHERE_AM_I.id),
         GestureType.SWIPE_LEFT_RIGHT.id to GestureBinding(GestureType.SWIPE_LEFT_RIGHT.id, BuiltInAction.READ_FROM_TOP.id),
         GestureType.SWIPE_RIGHT_LEFT.id to GestureBinding(GestureType.SWIPE_RIGHT_LEFT.id, BuiltInAction.REPEAT_LAST.id),
         GestureType.TWO_FINGER_SWIPE_UP.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_UP.id, BuiltInAction.READ_FROM_TOP.id),

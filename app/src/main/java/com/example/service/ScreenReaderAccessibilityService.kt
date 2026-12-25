@@ -14,14 +14,19 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.MyScreenReaderApp
+import com.example.data.model.EarconType
+import com.example.data.model.FocusSettings
 import com.example.data.model.GestureType
+import com.example.data.model.NavigationMode
 import com.example.data.model.ReadingGranularity
+import com.example.data.model.ScreenStopSummary
+import com.example.data.model.SoundTimingMode
 import com.example.data.model.TouchRecordAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 class ScreenReaderAccessibilityService : AccessibilityService() {
 
@@ -34,16 +39,30 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
         private val _currentAppPackage = MutableStateFlow("")
         val currentAppPackage: StateFlow<String> = _currentAppPackage.asStateFlow()
+
+        private val _currentNavMode = MutableStateFlow(NavigationMode.DEFAULT)
+        val currentNavMode: StateFlow<NavigationMode> = _currentNavMode.asStateFlow()
+
+        private val _screenOverviewStops = MutableStateFlow<List<ScreenStopSummary>>(emptyList())
+        val screenOverviewStops: StateFlow<List<ScreenStopSummary>> = _screenOverviewStops.asStateFlow()
+
+        private val _lastWindowTitle = MutableStateFlow("")
+        val lastWindowTitle: StateFlow<String> = _lastWindowTitle.asStateFlow()
     }
 
     private var focusedIndex: Int = -1
+    private var lastFocusedStop: FocusNodeTree.FocusStop? = null
     private var lastFocusedText: String = ""
     private var lastFocusedBounds: Rect = Rect()
     private var lastFocusedNode: AccessibilityNodeInfo? = null
     private var lastSpokenKey: String = ""
     private var lastSpokenAtMs: Long = 0L
     private var suppressNextFocusEventAtMs: Long = 0L
-    private var granularity: ReadingGranularity = ReadingGranularity.DEFAULT
+    private var textUnitIndex: Int = -1
+    private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
+
+    @Volatile
+    private var currentFocusSettings: FocusSettings = FocusSettings()
 
     private val app: MyScreenReaderApp?
         get() = application as? MyScreenReaderApp
@@ -53,9 +72,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         _activeService.value = this
         _isRunning.value = true
         app?.container?.let { container ->
+            currentFocusSettings = container.currentFocusSettings.value
             applyExploreByTouchFlag(container.currentSpeechSettings.value.exploreByTouchEnabled)
             container.sensorGestureDetector.start()
-            container.ttsManager.speak("MyScreenReader is now active and ready to read your screen.")
+            container.earconSoundEngine.play(EarconType.WINDOW_OPENED)
+            container.ttsManager.speak(
+                "MyScreenReader is now active and ready to read your screen.",
+                delayMs = beforeSpeechDelayMs()
+            )
         }
     }
 
@@ -72,12 +96,18 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun applyFocusSettings(settings: FocusSettings) {
+        currentFocusSettings = settings
+        refreshScreenOverviewStops()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         _activeService.value = null
         _isRunning.value = false
         app?.container?.sensorGestureDetector?.stop()
         lastFocusedNode = null
+        lastFocusedStop = null
         lastFocusedBounds.setEmpty()
     }
 
@@ -139,60 +169,95 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                 val rawNode = event.source
-                val targetNode = resolveFocusableNode(rawNode)
-                val text = describeNodeWithFallback(targetNode).ifBlank {
-                    event.contentDescription?.toString()?.trim().orEmpty()
-                }.ifBlank {
-                    event.text.joinToString(" ").trim()
-                }
-                if (text.isNotBlank()) {
-                    val now = System.currentTimeMillis()
-                    val bounds = Rect()
-                    targetNode?.getBoundsInScreen(bounds)
-                    val eventKey = "${bounds.toShortString()}|$text"
+                val bounds = Rect()
+                rawNode?.getBoundsInScreen(bounds)
+                val fallbackText = event.contentDescription?.toString()?.trim().orEmpty()
+                    .ifBlank { event.text.joinToString(" ").trim() }
 
-                    // Move accessibility focus indicator to follow finger on hover
+                // Unified tree: match the finger against the exact same stop list used by Swipe!
+                val stops = rebuildStops()
+                val matchIdx = FocusNodeTree.findStopIndexForTouch(stops, bounds, fallbackText)
+                val matchedStop = if (matchIdx in stops.indices) stops[matchIdx] else null
+
+                val targetNode = matchedStop?.node ?: resolveFocusableNode(rawNode)
+                val targetBounds = matchedStop?.bounds ?: Rect().also { targetNode?.getBoundsInScreen(it) }
+                val spokenText = matchedStop?.spokenText ?: describeNodeFallback(targetNode, fallbackText)
+                val labelText = matchedStop?.label ?: fallbackText.ifBlank { spokenText }
+                val earconType = matchedStop?.earconType ?: EarconType.LIST_ITEM
+
+                if (spokenText.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    val eventKey = "${targetBounds.toShortString()}|$spokenText"
+
                     if (event.eventType == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER &&
                         targetNode != null &&
                         !targetNode.isAccessibilityFocused
                     ) {
-                        targetNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                        runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }
                     }
 
-                    // Keep swipe index synced with where the user touched
                     lastFocusedNode = targetNode
-                    lastFocusedText = text
-                    lastFocusedBounds = Rect(bounds)
-                    syncFocusedIndex(bounds, text)
+                    lastFocusedStop = matchedStop
+                    lastFocusedText = labelText
+                    lastFocusedBounds = Rect(targetBounds)
+                    textUnitIndex = -1
+                    if (matchIdx >= 0) focusedIndex = matchIdx
 
-                    // Avoid double-speaking when both hover + focus or programmatic focus fire together
                     val suppressedBySwipe = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
-                        (now - suppressNextFocusEventAtMs) < 350L
+                        (now - suppressNextFocusEventAtMs) < 380L
                     val isDuplicate = eventKey == lastSpokenKey && (now - lastSpokenAtMs) < 550L
                     if (!suppressedBySwipe && !isDuplicate) {
                         lastSpokenKey = eventKey
                         lastSpokenAtMs = now
-                        container.hapticAudioEngine.vibrateTick()
-                        speakByGranularity(text)
+                        announceStop(
+                            spokenText = spokenText,
+                            earconType = earconType,
+                            sliderFraction = matchedStop?.sliderFraction,
+                            boundary = false,
+                            directionEarcon = null
+                        )
                     }
                 }
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 val label = event.contentDescription?.toString()
                     ?: event.text.joinToString(" ").trim()
-                if (label.isNotBlank()) {
-                    container.hapticAudioEngine.vibrateGestureConfirmed()
-                    container.ttsManager.speak("Opened $label", flushQueue = true, recordAsLast = true)
+                container.earconSoundEngine.play(EarconType.ACTIVATE)
+                if (label.isNotBlank() && !container.earconSoundEngine.shouldMuteItemLabels()) {
+                    container.ttsManager.speak(
+                        "Opened $label",
+                        flushQueue = true,
+                        recordAsLast = true,
+                        delayMs = beforeSpeechDelayMs()
+                    )
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 focusedIndex = -1
+                textUnitIndex = -1
                 lastFocusedNode = null
+                lastFocusedStop = null
                 lastFocusedBounds.setEmpty()
                 lastSpokenKey = ""
                 val title = event.text.joinToString(" ").trim()
+                if (title.isNotBlank()) {
+                    _lastWindowTitle.value = title
+                }
+                refreshScreenOverviewStops()
                 if (title.isNotBlank() && pkg != packageName) {
-                    container.ttsManager.speak(title, flushQueue = true)
+                    container.earconSoundEngine.play(EarconType.WINDOW_OPENED)
+                    container.ttsManager.speak(
+                        title,
+                        flushQueue = true,
+                        delayMs = beforeSpeechDelayMs()
+                    )
+                }
+            }
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
+                val msg = event.text.joinToString(" ").trim()
+                container.earconSoundEngine.play(EarconType.NOTIFICATION)
+                if (msg.isNotBlank()) {
+                    container.ttsManager.speak(msg, flushQueue = false, delayMs = beforeSpeechDelayMs())
                 }
             }
             AccessibilityEvent.TYPE_ANNOUNCEMENT -> {
@@ -263,40 +328,116 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun setGranularity(newGranularity: ReadingGranularity) {
-        granularity = newGranularity
-        app?.container?.ttsManager?.speak("Reading by ${newGranularity.displayName}")
+    // ---- Navigation Modes ----
+    fun setNavigationMode(mode: NavigationMode) {
+        _currentNavMode.value = mode
+        textUnitIndex = -1
+        app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
+        app?.container?.ttsManager?.speak(mode.displayName, flushQueue = true, delayMs = beforeSpeechDelayMs())
     }
 
-    private fun speakByGranularity(text: String) {
-        val tts = app?.container?.ttsManager ?: return
-        when (granularity) {
-            ReadingGranularity.CHARACTER -> {
-                val spelled = text.take(24).toCharArray().joinToString(", ") {
-                    if (it == ' ') "space" else it.toString()
-                }
-                tts.speak(spelled)
-            }
-            ReadingGranularity.WORD -> {
-                tts.speakSequence(text.split(Regex("\\s+")).take(16))
-            }
-            ReadingGranularity.LINE -> {
-                tts.speakSequence(text.split('\n').filter { it.isNotBlank() }.take(8))
-            }
-            ReadingGranularity.PARAGRAPH,
-            ReadingGranularity.DEFAULT -> tts.speak(text)
+    fun cycleNavigationMode(forward: Boolean) {
+        val modes = NavigationMode.entries
+        val currentIdx = modes.indexOf(_currentNavMode.value).coerceAtLeast(0)
+        val nextIdx = if (forward) {
+            (currentIdx + 1) % modes.size
+        } else {
+            if (currentIdx == 0) modes.lastIndex else currentIdx - 1
         }
+        setNavigationMode(modes[nextIdx])
+    }
+
+    fun setGranularity(newGranularity: ReadingGranularity) {
+        val mode = when (newGranularity) {
+            ReadingGranularity.CHARACTER -> NavigationMode.CHARACTERS
+            ReadingGranularity.WORD -> NavigationMode.WORDS
+            ReadingGranularity.LINE -> NavigationMode.LINES
+            ReadingGranularity.PARAGRAPH -> NavigationMode.PARAGRAPHS
+            ReadingGranularity.DEFAULT -> NavigationMode.DEFAULT
+        }
+        setNavigationMode(mode)
+    }
+
+    // ---- Screen Overview & Where Am I ----
+    fun refreshScreenOverviewStops(): List<ScreenStopSummary> {
+        val stops = rebuildStops()
+        val summaries = stops.map { it.toSummary() }
+        _screenOverviewStops.value = summaries
+        return summaries
+    }
+
+    fun speakScreenOverview() {
+        val stops = rebuildStops()
+        val summary = FocusNodeTree.buildScreenOverviewSummary(stops)
+        app?.container?.earconSoundEngine?.play(EarconType.WINDOW_OPENED)
+        app?.container?.ttsManager?.speak(summary, flushQueue = true, delayMs = beforeSpeechDelayMs())
+    }
+
+    fun jumpToStop(summary: ScreenStopSummary) {
+        val stops = rebuildStops()
+        val match = stops.firstOrNull {
+            it.bounds.left == summary.left && it.bounds.top == summary.top &&
+                it.bounds.right == summary.right && it.bounds.bottom == summary.bottom
+        } ?: stops.firstOrNull { it.label == summary.label }
+        if (match == null) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("That item is no longer on screen.")
+            return
+        }
+        focusedIndex = match.index
+        focusAndSpeakStop(match, boundary = match.index == 0 || match.index == stops.lastIndex, directionEarcon = EarconType.FOCUS_NEXT)
+    }
+
+    fun speakWhereAmI() {
+        val stops = rebuildStops()
+        val pkg = _currentAppPackage.value
+        val appLabel = if (pkg.isNotBlank()) resolveAppLabel(pkg) else "Unknown app"
+        val title = _lastWindowTitle.value.ifBlank { stops.firstOrNull { it.headingLevel > 0 }?.label.orEmpty() }
+        val focused = lastFocusedStop?.let { old -> stops.firstOrNull { it.bounds == old.bounds } ?: old }
+            ?: stops.getOrNull(focusedIndex)
+
+        val message = buildString {
+            append("App: ").append(appLabel).append(". ")
+            if (title.isNotBlank()) append("Screen: ").append(title).append(". ")
+            if (focused != null) {
+                append("Focused: ").append(focused.label).append(", ").append(focused.positionText).append(".")
+            } else {
+                append("No item focused yet. Total ${stops.size} items on screen.")
+            }
+        }
+        app?.container?.earconSoundEngine?.play(EarconType.HEADING)
+        app?.container?.ttsManager?.speak(message, flushQueue = true, delayMs = beforeSpeechDelayMs())
     }
 
     // ---- Global Navigation ----
-    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
-    fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-    fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun goHome(): Boolean {
+        app?.container?.earconSoundEngine?.play(EarconType.BACK_HOME)
+        return performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    fun goBack(): Boolean {
+        app?.container?.earconSoundEngine?.play(EarconType.BACK_HOME)
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    fun openRecents(): Boolean {
+        app?.container?.earconSoundEngine?.play(EarconType.WINDOW_OPENED)
+        return performGlobalAction(GLOBAL_ACTION_RECENTS)
+    }
+
+    fun openNotifications(): Boolean {
+        app?.container?.earconSoundEngine?.play(EarconType.NOTIFICATION)
+        return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    }
+
+    fun openQuickSettings(): Boolean {
+        app?.container?.earconSoundEngine?.play(EarconType.WINDOW_OPENED)
+        return performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    }
 
     fun lockScreen(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            app?.container?.earconSoundEngine?.play(EarconType.BACK_HOME)
             performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
         } else {
             false
@@ -305,114 +446,229 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     fun takeScreenShot(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            app?.container?.earconSoundEngine?.play(EarconType.IMAGE)
             performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
         } else {
             false
         }
     }
 
-    // ---- Node Traversal ----
-    private fun collectReadableNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || !node.isVisibleToUser) return
-        val label = describeNode(node)
-        val interactive = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
-        if (label.isNotBlank() || interactive) {
-            if (label.isNotBlank()) out.add(node)
-        }
-        for (i in 0 until node.childCount) {
-            collectReadableNodes(node.getChild(i), out)
-        }
-    }
-
-    private fun getReadableNodes(): List<AccessibilityNodeInfo> {
+    // ---- Unified Swipe Navigation ----
+    private fun rebuildStops(): List<FocusNodeTree.FocusStop> {
         val root = rootInActiveWindow ?: return emptyList()
-        val nodes = mutableListOf<AccessibilityNodeInfo>()
-        collectReadableNodes(root, nodes)
-        return nodes
+        val stops = FocusNodeTree.buildStops(root, currentFocusSettings)
+        cachedStops = stops
+        _screenOverviewStops.value = stops.map { it.toSummary() }
+        return stops
     }
 
     fun moveFocusNext() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) {
-            app?.container?.ttsManager?.speak("No items found on this screen.")
+        val mode = _currentNavMode.value
+        if (isTextGranularityMode(mode)) {
+            moveTextUnit(forward = true, mode = mode)
             return
         }
-        focusedIndex = (focusedIndex + 1).coerceIn(0, nodes.lastIndex)
-        focusAndSpeak(nodes[focusedIndex])
+        val allStops = rebuildStops()
+        val filtered = FocusNodeTree.filterByMode(allStops, mode)
+        if (filtered.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("No ${mode.pluralEmptyName} found on this screen.", delayMs = beforeSpeechDelayMs())
+            return
+        }
+        val currentPos = filtered.indexOfFirst { it.index == focusedIndex }
+        val targetPos = if (currentPos < 0) {
+            filtered.indexOfFirst { it.index > focusedIndex }.takeIf { it >= 0 } ?: 0
+        } else if (currentPos < filtered.lastIndex) {
+            currentPos + 1
+        } else {
+            // Already at last matching stop
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            if (mode != NavigationMode.DEFAULT) {
+                app?.container?.ttsManager?.speak("No more ${mode.pluralEmptyName}", delayMs = beforeSpeechDelayMs())
+            } else {
+                app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
+                app?.container?.ttsManager?.speak("Last item", delayMs = beforeSpeechDelayMs())
+            }
+            return
+        }
+        val target = filtered[targetPos]
+        focusedIndex = target.index
+        focusAndSpeakStop(
+            stop = target,
+            boundary = (targetPos == filtered.lastIndex),
+            directionEarcon = EarconType.FOCUS_NEXT
+        )
     }
 
     fun moveFocusPrevious() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) {
-            app?.container?.ttsManager?.speak("No items found on this screen.")
+        val mode = _currentNavMode.value
+        if (isTextGranularityMode(mode)) {
+            moveTextUnit(forward = false, mode = mode)
             return
         }
-        focusedIndex = if (focusedIndex <= 0) 0 else focusedIndex - 1
-        focusAndSpeak(nodes[focusedIndex])
+        val allStops = rebuildStops()
+        val filtered = FocusNodeTree.filterByMode(allStops, mode)
+        if (filtered.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("No ${mode.pluralEmptyName} found on this screen.", delayMs = beforeSpeechDelayMs())
+            return
+        }
+        val currentPos = filtered.indexOfFirst { it.index == focusedIndex }
+        val targetPos = if (currentPos < 0) {
+            filtered.indexOfLast { it.index < focusedIndex }.takeIf { it >= 0 } ?: 0
+        } else if (currentPos > 0) {
+            currentPos - 1
+        } else {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            if (mode != NavigationMode.DEFAULT) {
+                app?.container?.ttsManager?.speak("No previous ${mode.pluralEmptyName}", delayMs = beforeSpeechDelayMs())
+            } else {
+                app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
+                app?.container?.ttsManager?.speak("First item", delayMs = beforeSpeechDelayMs())
+            }
+            return
+        }
+        val target = filtered[targetPos]
+        focusedIndex = target.index
+        focusAndSpeakStop(
+            stop = target,
+            boundary = (targetPos == 0),
+            directionEarcon = EarconType.FOCUS_PREV
+        )
     }
 
     fun moveFocusFirst() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) return
-        focusedIndex = 0
-        focusAndSpeak(nodes.first())
+        val stops = rebuildStops()
+        if (stops.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            return
+        }
+        focusedIndex = stops.first().index
+        focusAndSpeakStop(stops.first(), boundary = true, directionEarcon = EarconType.FOCUS_PREV)
     }
 
     fun moveFocusLast() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) return
-        focusedIndex = nodes.lastIndex
-        focusAndSpeak(nodes.last())
-    }
-
-    private fun syncFocusedIndex(bounds: Rect, text: String) {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) return
-        val rect = Rect()
-        val exact = nodes.indexOfFirst { n ->
-            n.getBoundsInScreen(rect)
-            rect == bounds && !bounds.isEmpty
-        }
-        if (exact >= 0) {
-            focusedIndex = exact
+        val stops = rebuildStops()
+        if (stops.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
             return
         }
-        val byText = nodes.indexOfFirst { describeNode(it) == text }
-        if (byText >= 0) {
-            focusedIndex = byText
+        focusedIndex = stops.last().index
+        focusAndSpeakStop(stops.last(), boundary = true, directionEarcon = EarconType.FOCUS_NEXT)
+    }
+
+    private fun isTextGranularityMode(mode: NavigationMode): Boolean {
+        return mode == NavigationMode.CHARACTERS ||
+            mode == NavigationMode.WORDS ||
+            mode == NavigationMode.LINES ||
+            mode == NavigationMode.PARAGRAPHS
+    }
+
+    private fun moveTextUnit(forward: Boolean, mode: NavigationMode) {
+        val sourceText = lastFocusedText.ifBlank {
+            rebuildStops().getOrNull(focusedIndex)?.label.orEmpty()
+        }
+        if (sourceText.isBlank()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("Focus an item with text first.")
+            return
+        }
+        val units = when (mode) {
+            NavigationMode.CHARACTERS -> sourceText.toCharArray().map { if (it == ' ') "space" else it.toString() }
+            NavigationMode.WORDS -> sourceText.split(Regex("\\s+")).filter { it.isNotBlank() }
+            NavigationMode.LINES -> sourceText.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            NavigationMode.PARAGRAPHS -> sourceText.split(Regex("\n\\s*\n|(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+            else -> listOf(sourceText)
+        }
+        if (units.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            return
+        }
+        val next = if (forward) textUnitIndex + 1 else textUnitIndex - 1
+        if (next < 0 || next > units.lastIndex) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak(if (forward) "End of text" else "Start of text", delayMs = beforeSpeechDelayMs())
+            return
+        }
+        textUnitIndex = next
+        app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
+        app?.container?.ttsManager?.speak(units[next], flushQueue = true, delayMs = beforeSpeechDelayMs())
+    }
+
+    private fun focusAndSpeakStop(
+        stop: FocusNodeTree.FocusStop,
+        boundary: Boolean,
+        directionEarcon: EarconType?
+    ) {
+        lastFocusedNode = stop.node
+        lastFocusedStop = stop
+        lastFocusedBounds = Rect(stop.bounds)
+        lastFocusedText = stop.label
+        textUnitIndex = -1
+        val now = System.currentTimeMillis()
+        suppressNextFocusEventAtMs = now
+        lastSpokenKey = "${stop.bounds.toShortString()}|${stop.spokenText}"
+        lastSpokenAtMs = now
+        runCatching { stop.node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }
+        announceStop(
+            spokenText = stop.spokenText,
+            earconType = stop.earconType,
+            sliderFraction = stop.sliderFraction,
+            boundary = boundary,
+            directionEarcon = directionEarcon
+        )
+    }
+
+    private fun announceStop(
+        spokenText: String,
+        earconType: EarconType,
+        sliderFraction: Float?,
+        boundary: Boolean,
+        directionEarcon: EarconType?
+    ) {
+        val container = app?.container ?: return
+        val earcons = container.earconSoundEngine
+        if (directionEarcon != null) {
+            earcons.play(directionEarcon)
+        }
+        if (boundary) {
+            earcons.play(EarconType.BOUNDARY)
+        }
+        earcons.play(earconType, sliderValue = sliderFraction)
+
+        if (!earcons.shouldMuteItemLabels()) {
+            container.ttsManager.speak(
+                text = spokenText,
+                flushQueue = true,
+                recordAsLast = true,
+                delayMs = beforeSpeechDelayMs()
+            )
         }
     }
 
-    private fun focusAndSpeak(node: AccessibilityNodeInfo) {
-        lastFocusedNode = node
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        lastFocusedBounds = Rect(bounds)
-        val desc = describeNodeWithFallback(node)
-        lastFocusedText = desc
-        val now = System.currentTimeMillis()
-        suppressNextFocusEventAtMs = now
-        lastSpokenKey = "${bounds.toShortString()}|$desc"
-        lastSpokenAtMs = now
-        node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-        app?.container?.hapticAudioEngine?.vibrateTick()
-        speakByGranularity(desc)
+    private fun beforeSpeechDelayMs(): Long {
+        val mode = app?.container?.earconSoundEngine?.timingMode() ?: return 0L
+        return if (mode == SoundTimingMode.BEFORE_SPEECH) 75L else 0L
     }
 
     fun activateFocused(): Boolean {
         val node = findCurrentNode() ?: return false
+        app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     fun longPressFocused(): Boolean {
         val node = findCurrentNode() ?: return false
+        app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
         return node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
     }
 
     fun scrollScreen(forward: Boolean): Boolean {
         val root = rootInActiveWindow ?: return false
         val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        return findScrollableNode(root)?.performAction(action) ?: false
+        val ok = findScrollableNode(root)?.performAction(action) ?: false
+        app?.container?.earconSoundEngine?.play(if (ok) EarconType.FOCUS_NEXT else EarconType.CANNOT_MOVE)
+        return ok
     }
 
     private fun findScrollableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -425,21 +681,19 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun readFromTop() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) {
+        val stops = rebuildStops()
+        if (stops.isEmpty()) {
             app?.container?.ttsManager?.speak("This screen has no readable text.")
             return
         }
-        val lines = nodes.map { describeNode(it) }.filter { it.isNotBlank() }.distinct()
-        app?.container?.ttsManager?.speakSequence(lines.take(40))
+        app?.container?.ttsManager?.speakSequence(stops.map { it.spokenText }.take(40))
     }
 
     fun readFromHere() {
-        val nodes = getReadableNodes()
-        if (nodes.isEmpty()) return
-        val startIdx = focusedIndex.coerceIn(0, nodes.lastIndex)
-        val lines = nodes.drop(startIdx).map { describeNode(it) }.filter { it.isNotBlank() }.distinct()
-        app?.container?.ttsManager?.speakSequence(lines.take(40))
+        val stops = rebuildStops()
+        if (stops.isEmpty()) return
+        val startIdx = focusedIndex.coerceIn(0, stops.lastIndex)
+        app?.container?.ttsManager?.speakSequence(stops.drop(startIdx).map { it.spokenText }.take(40))
     }
 
     fun findAndClickByText(query: String): Boolean {
@@ -448,7 +702,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         if (target.isEmpty()) return false
         val matches = root.findAccessibilityNodeInfosByText(query)
         val chosen = matches.firstOrNull { it.isVisibleToUser }
-            ?: getReadableNodes().firstOrNull { describeNode(it).lowercase().contains(target) }
+            ?: rebuildStops().firstOrNull { it.label.lowercase().contains(target) }?.node
             ?: return false
         return if (chosen.isClickable) {
             chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -464,6 +718,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         if (text.isNotBlank()) {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("MyScreenReader", text))
+            app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
             app?.container?.ttsManager?.speak("Copied: $text")
         } else {
             node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
@@ -597,11 +852,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             return sysFocused
         }
         if (!lastFocusedBounds.isEmpty) {
-            val rect = Rect()
-            val match = getReadableNodes().firstOrNull { n ->
-                n.getBoundsInScreen(rect)
-                rect == lastFocusedBounds
-            }
+            val match = rebuildStops().firstOrNull { it.bounds == lastFocusedBounds }?.node
             if (match != null) {
                 lastFocusedNode = match
                 return match
@@ -612,12 +863,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     private fun resolveFocusableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         node ?: return null
-        if (describeNode(node).isNotBlank()) return node
-        // Walk up one or two parents if user touched an unlabeled inner child of a labeled button/card
+        if (node.isClickable || node.isLongClickable || node.isCheckable || node.isEditable) return node
+        val direct = describeNodeFallback(node, "")
+        if (direct.isNotBlank()) return node
         var current = node.parent
         var depth = 0
         while (current != null && depth < 3) {
-            if (describeNode(current).isNotBlank() || current.isClickable || current.isLongClickable) {
+            if (current.isClickable || current.isLongClickable || current.isCheckable || current.isEditable) {
                 return current
             }
             current = current.parent
@@ -626,60 +878,25 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         return node
     }
 
-    private fun describeNodeWithFallback(node: AccessibilityNodeInfo?): String {
-        node ?: return ""
-        val direct = describeNode(node)
-        if (direct.isNotBlank()) return direct
-        // If hovering over an unlabeled clickable card/container, gather child text once
-        val parts = mutableListOf<String>()
-        fun gather(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 3 || parts.size >= 5) return
-            val d = n.contentDescription?.toString()?.trim().orEmpty()
-            val t = n.text?.toString()?.trim().orEmpty()
-            when {
-                d.isNotEmpty() -> parts.add(d)
-                t.isNotEmpty() -> parts.add(t)
-                else -> {
-                    for (i in 0 until n.childCount) {
-                        gather(n.getChild(i), depth + 1)
-                    }
-                }
-            }
+    private fun describeNodeFallback(node: AccessibilityNodeInfo?, eventText: String): String {
+        val desc = node?.contentDescription?.toString()?.trim().orEmpty()
+        val text = node?.text?.toString()?.trim().orEmpty()
+        val hint = if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim().orEmpty()
+        } else ""
+        val base = desc.ifBlank { text }.ifBlank { hint }.ifBlank { eventText }
+        if (base.isNotBlank()) return base
+        return if (node != null && (node.isClickable || node.isLongClickable) && currentFocusSettings.readUnlabelledButtons) {
+            "Unlabelled button"
+        } else {
+            ""
         }
-        gather(node, 0)
-        val combined = parts.distinct().joinToString(", ")
-        if (combined.isBlank()) return ""
-        return if (node.isClickable) "$combined, button" else combined
     }
 
     private fun findActiveEditableNode(): AccessibilityNodeInfo? {
         val inputFocused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (inputFocused?.isEditable == true) return inputFocused
-        return getReadableNodes().firstOrNull { it.isEditable }
-    }
-
-    private fun describeNode(node: AccessibilityNodeInfo?): String {
-        node ?: return ""
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val text = node.text?.toString()?.trim().orEmpty()
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            node.hintText?.toString()?.trim().orEmpty()
-        } else ""
-        val base = when {
-            desc.isNotEmpty() -> desc
-            text.isNotEmpty() -> text
-            hint.isNotEmpty() -> hint
-            else -> ""
-        }
-        if (base.isEmpty()) return ""
-        val suffix = when {
-            node.isCheckable && node.isChecked -> ", checked"
-            node.isCheckable && !node.isChecked -> ", unchecked"
-            node.isEditable -> ", text box"
-            node.isClickable -> ", button"
-            else -> ""
-        }
-        return base + suffix
+        return rebuildStops().firstOrNull { it.isEditable }?.node
     }
 
     private fun resolveAppLabel(pkg: String): String {

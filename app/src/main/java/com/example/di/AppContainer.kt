@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.core.AccessibilityActionExecutor
 import com.example.core.AppUpdater
 import com.example.core.AutomationRecorder
+import com.example.core.EarconSoundEngine
 import com.example.core.GestureRecognitionEngine
 import com.example.core.HapticAudioEngine
 import com.example.core.SensorGestureDetector
@@ -14,8 +15,10 @@ import com.example.data.PreferencesRepository
 import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.DefaultBindings
+import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
 import com.example.data.model.GestureType
+import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
 import com.example.data.model.VoiceCommandBinding
@@ -37,12 +40,19 @@ class AppContainer(context: Context) {
     val deviceInfoProvider = DeviceInfoProvider(appContext)
     val ttsManager = TtsManager(appContext)
     val hapticAudioEngine = HapticAudioEngine(appContext)
+    val earconSoundEngine = EarconSoundEngine(appContext, hapticAudioEngine)
     val gestureRecognitionEngine = GestureRecognitionEngine()
     val automationRecorder = AutomationRecorder()
     val appUpdater = AppUpdater(appContext, ttsManager)
 
     private val _currentSpeechSettings = MutableStateFlow(SpeechSettings())
     val currentSpeechSettings: StateFlow<SpeechSettings> = _currentSpeechSettings.asStateFlow()
+
+    private val _currentSoundFeedbackSettings = MutableStateFlow(SoundFeedbackSettings())
+    val currentSoundFeedbackSettings: StateFlow<SoundFeedbackSettings> = _currentSoundFeedbackSettings.asStateFlow()
+
+    private val _currentFocusSettings = MutableStateFlow(FocusSettings())
+    val currentFocusSettings: StateFlow<FocusSettings> = _currentFocusSettings.asStateFlow()
 
     private val _currentGestureBindings = MutableStateFlow(DefaultBindings.gestures())
     val currentGestureBindings: StateFlow<Map<String, GestureBinding>> = _currentGestureBindings.asStateFlow()
@@ -105,8 +115,21 @@ class AppContainer(context: Context) {
                 ttsManager.applySettings(settings)
                 hapticAudioEngine.hapticsEnabled = settings.hapticEnabled
                 hapticAudioEngine.soundEnabled = settings.soundFeedbackEnabled
+                earconSoundEngine.masterSoundAllowed = settings.soundFeedbackEnabled
                 voiceCommandManager.updateConfig(_currentVoiceCommands.value, settings.wakeWord)
                 ScreenReaderAccessibilityService.activeService.value?.applyExploreByTouchFlag(settings.exploreByTouchEnabled)
+            }
+        }
+        appScope.launch {
+            preferencesRepository.soundFeedbackSettings.collect { sound ->
+                _currentSoundFeedbackSettings.value = sound
+                earconSoundEngine.settings = sound
+            }
+        }
+        appScope.launch {
+            preferencesRepository.focusSettings.collect { focus ->
+                _currentFocusSettings.value = focus
+                ScreenReaderAccessibilityService.activeService.value?.applyFocusSettings(focus)
             }
         }
         appScope.launch {

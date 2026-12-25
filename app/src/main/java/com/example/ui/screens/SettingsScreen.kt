@@ -16,9 +16,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsVoice
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -57,6 +61,10 @@ import com.example.ui.theme.StatusActiveGreen
 fun SettingsScreen(
     viewModel: MainViewModel,
     onOpenPermissions: () -> Unit,
+    onOpenSoundFeedback: () -> Unit,
+    onOpenFocusDetail: () -> Unit,
+    onOpenVoiceEngine: () -> Unit,
+    onOpenScreenOverview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -101,7 +109,50 @@ fun SettingsScreen(
             )
         }
 
-        item { SectionHeading("Speech Voice & Language") }
+        item { SectionHeading("Sounds, Focus & Voice") }
+
+        item {
+            AccessibleActionCard(
+                title = "Sound Feedback (Earcons)",
+                subtitle = "Schemes, custom sounds, audio files, volume, timing, and vibration per item type.",
+                icon = Icons.Rounded.GraphicEq,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenSoundFeedback,
+                testTag = "settings_open_sound_feedback"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Focus Detail",
+                subtitle = "Choose Simple, Normal, or Detailed stops so small buttons are never skipped.",
+                icon = Icons.Rounded.CenterFocusStrong,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                onClick = onOpenFocusDetail,
+                testTag = "settings_open_focus_detail"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Voice & TTS Engine",
+                subtitle = "Choose installed speech engines, Telugu/English voices, and test both languages.",
+                icon = Icons.Rounded.RecordVoiceOver,
+                accentColor = MaterialTheme.colorScheme.tertiary,
+                onClick = onOpenVoiceEngine,
+                testTag = "settings_open_voice_engine"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Browse Screen Overview",
+                subtitle = "See headings, buttons, links, controls, and switch reading mode.",
+                icon = Icons.Rounded.FormatListBulleted,
+                accentColor = StatusActiveGreen,
+                onClick = onOpenScreenOverview,
+                testTag = "settings_open_screen_overview"
+            )
+        }
+
+        item { SectionHeading("Quick Speech Voice & Language") }
 
         item {
             Surface(

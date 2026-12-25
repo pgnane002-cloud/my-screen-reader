@@ -43,6 +43,9 @@ class AccessibilityActionExecutor(
     private val _openCameraModeEvents = MutableSharedFlow<CameraExploreMode>(extraBufferCapacity = 4)
     val openCameraModeEvents: SharedFlow<CameraExploreMode> = _openCameraModeEvents.asSharedFlow()
 
+    private val _openScreenOverviewEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val openScreenOverviewEvents: SharedFlow<Unit> = _openScreenOverviewEvents.asSharedFlow()
+
     suspend fun executeBinding(
         binding: GestureBinding,
         routines: List<AutomationRoutine>
@@ -138,10 +141,18 @@ class AccessibilityActionExecutor(
             BuiltInAction.DELETE_WORD -> requireService(service, "Deleted word") { it.deleteWord() }
             BuiltInAction.VOICE_TYPING -> onStartVoiceTyping()
 
-            // Tactile camera modes
+            // Tactile camera & screen overview modes
             BuiltInAction.OPEN_TACTILE_OBJECTS -> _openCameraModeEvents.tryEmit(CameraExploreMode.TACTILE_OBJECTS)
             BuiltInAction.OPEN_OBSTACLE_GUIDE -> _openCameraModeEvents.tryEmit(CameraExploreMode.OBSTACLE_GUIDE)
             BuiltInAction.OPEN_BOOK_READER -> _openCameraModeEvents.tryEmit(CameraExploreMode.BOOK_READER)
+            BuiltInAction.NEXT_NAV_MODE -> requireService(service, null) { it.cycleNavigationMode(forward = true) }
+            BuiltInAction.PREV_NAV_MODE -> requireService(service, null) { it.cycleNavigationMode(forward = false) }
+            BuiltInAction.SCREEN_OVERVIEW -> requireService(service, null) { it.speakScreenOverview() }
+            BuiltInAction.OPEN_SCREEN_OVERVIEW_LIST -> {
+                service?.refreshScreenOverviewStops()
+                _openScreenOverviewEvents.tryEmit(Unit)
+            }
+            BuiltInAction.WHERE_AM_I -> requireService(service, null) { it.speakWhereAmI() }
         }
     }
 
