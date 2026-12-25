@@ -58,6 +58,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastSpokenKey: String = ""
     private var lastSpokenAtMs: Long = 0L
     private var suppressNextFocusEventAtMs: Long = 0L
+    private var lastHandledGestureId: Int = -1
+    private var lastHandledGestureAtMs: Long = 0L
     private var textUnitIndex: Int = -1
     private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
 
@@ -85,10 +87,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     fun applyExploreByTouchFlag(enabled: Boolean) {
         val info = serviceInfo ?: return
-        val newFlags = if (enabled) {
+        var newFlags = if (enabled) {
             info.flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
         } else {
             info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+        }
+        // CRITICAL: Required on Android 11+ (API 30) so the system delivers 2-, 3-, and 4-finger gestures
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            newFlags = newFlags or AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES
         }
         if (newFlags != info.flags) {
             info.flags = newFlags
@@ -272,20 +278,41 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     @Deprecated("Deprecated in Java")
     override fun onGesture(gestureId: Int): Boolean {
-        val gestureType = mapSystemGestureId(gestureId) ?: return false
-        app?.container?.handleGesture(gestureType)
-        return true
+        return handleSystemGesture(gestureId)
     }
 
     override fun onGesture(gestureEvent: AccessibilityGestureEvent): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val gestureType = mapSystemGestureId(gestureEvent.gestureId)
-            if (gestureType != null) {
-                app?.container?.handleGesture(gestureType)
+            if (handleSystemGesture(gestureEvent.gestureId)) {
                 return true
             }
         }
         return super.onGesture(gestureEvent)
+    }
+
+    private fun handleSystemGesture(gestureId: Int): Boolean {
+        val now = System.currentTimeMillis()
+        // Prevent double-triggering if both onGesture overloads fire for the same gesture
+        if (gestureId == lastHandledGestureId && (now - lastHandledGestureAtMs) < 260L) {
+            return true
+        }
+        lastHandledGestureId = gestureId
+        lastHandledGestureAtMs = now
+
+        val gestureType = mapSystemGestureId(gestureId)
+        val container = app?.container ?: return false
+        if (gestureType == null) {
+            if (container.isGestureTestMode.value) {
+                container.reportUnrecognizedTestGesture(
+                    fingerCount = 0,
+                    directionLabel = "unknown system gesture ($gestureId)",
+                    distancePx = 0f
+                )
+            }
+            return false
+        }
+        container.handleGesture(gestureType)
+        return true
     }
 
     private fun mapSystemGestureId(gestureId: Int): GestureType? {
@@ -305,22 +332,27 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     when (gestureId) {
                         GESTURE_DOUBLE_TAP -> GestureType.DOUBLE_TAP
                         GESTURE_DOUBLE_TAP_AND_HOLD -> GestureType.DOUBLE_TAP_HOLD
+                        GESTURE_2_FINGER_SINGLE_TAP -> GestureType.TWO_FINGER_TAP
                         GESTURE_2_FINGER_DOUBLE_TAP -> GestureType.TWO_FINGER_DOUBLE_TAP
                         GESTURE_2_FINGER_TRIPLE_TAP -> GestureType.TWO_FINGER_TRIPLE_TAP
                         GESTURE_2_FINGER_SWIPE_UP -> GestureType.TWO_FINGER_SWIPE_UP
                         GESTURE_2_FINGER_SWIPE_DOWN -> GestureType.TWO_FINGER_SWIPE_DOWN
                         GESTURE_2_FINGER_SWIPE_LEFT -> GestureType.TWO_FINGER_SWIPE_LEFT
                         GESTURE_2_FINGER_SWIPE_RIGHT -> GestureType.TWO_FINGER_SWIPE_RIGHT
+                        GESTURE_3_FINGER_SINGLE_TAP -> GestureType.THREE_FINGER_TAP
                         GESTURE_3_FINGER_DOUBLE_TAP -> GestureType.THREE_FINGER_DOUBLE_TAP
+                        GESTURE_3_FINGER_TRIPLE_TAP -> GestureType.THREE_FINGER_TRIPLE_TAP
                         GESTURE_3_FINGER_SWIPE_UP -> GestureType.THREE_FINGER_SWIPE_UP
                         GESTURE_3_FINGER_SWIPE_DOWN -> GestureType.THREE_FINGER_SWIPE_DOWN
                         GESTURE_3_FINGER_SWIPE_LEFT -> GestureType.THREE_FINGER_SWIPE_LEFT
                         GESTURE_3_FINGER_SWIPE_RIGHT -> GestureType.THREE_FINGER_SWIPE_RIGHT
                         GESTURE_4_FINGER_SINGLE_TAP -> GestureType.FOUR_FINGER_TAP
-                        GESTURE_4_FINGER_SWIPE_UP,
-                        GESTURE_4_FINGER_SWIPE_DOWN,
-                        GESTURE_4_FINGER_SWIPE_LEFT,
-                        GESTURE_4_FINGER_SWIPE_RIGHT -> GestureType.FOUR_FINGER_SWIPE
+                        GESTURE_4_FINGER_DOUBLE_TAP -> GestureType.FOUR_FINGER_DOUBLE_TAP
+                        GESTURE_4_FINGER_TRIPLE_TAP -> GestureType.FOUR_FINGER_TRIPLE_TAP
+                        GESTURE_4_FINGER_SWIPE_UP -> GestureType.FOUR_FINGER_SWIPE_UP
+                        GESTURE_4_FINGER_SWIPE_DOWN -> GestureType.FOUR_FINGER_SWIPE_DOWN
+                        GESTURE_4_FINGER_SWIPE_LEFT -> GestureType.FOUR_FINGER_SWIPE_LEFT
+                        GESTURE_4_FINGER_SWIPE_RIGHT -> GestureType.FOUR_FINGER_SWIPE_RIGHT
                         else -> null
                     }
                 } else null

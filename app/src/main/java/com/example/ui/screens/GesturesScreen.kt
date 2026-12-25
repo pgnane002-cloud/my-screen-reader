@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,29 +78,37 @@ import com.example.data.model.BuiltInAction
 import com.example.data.model.ContactPersonItem
 import com.example.data.model.GestureBinding
 import com.example.data.model.GestureCategory
+import com.example.data.model.GestureSensitivity
 import com.example.data.model.GestureType
 import com.example.data.model.InstalledAppItem
 import com.example.data.model.VoiceCommandBinding
 import com.example.ui.MainViewModel
+import com.example.ui.components.AccessibleActionCard
 import com.example.ui.components.SectionHeading
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun GesturesScreen(
     viewModel: MainViewModel,
+    onOpenGestureTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bindings by viewModel.gestureBindings.collectAsStateWithLifecycle()
+    val speechSettings by viewModel.speechSettings.collectAsStateWithLifecycle()
     val voiceCommands by viewModel.voiceCommands.collectAsStateWithLifecycle()
     val routines by viewModel.routines.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val lastDetected by viewModel.lastDetectedGestureLabel.collectAsStateWithLifecycle()
+    val sensitivity = GestureSensitivity.fromId(speechSettings.gestureSensitivityId)
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<GestureCategory?>(null) }
@@ -200,10 +209,64 @@ fun GesturesScreen(
             }
         }
 
+        // Full-Screen Gesture Practice / Test Mode entry
+        item {
+            AccessibleActionCard(
+                title = "Test My Gestures",
+                subtitle = "Full-screen practice pad. Speaks fingers counted & assigned action without running it.",
+                icon = Icons.Rounded.TouchApp,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenGestureTest,
+                testTag = "gestures_open_test_mode"
+            )
+        }
+
+        // Gesture Sensitivity Selector
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Gesture Sensitivity", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = sensitivity.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GestureSensitivity.entries.forEach { option ->
+                            FilterChip(
+                                selected = sensitivity == option,
+                                onClick = {
+                                    viewModel.updateSpeechSettings { it.copy(gestureSensitivityId = option.id) }
+                                    viewModel.speak("Gesture sensitivity set to ${option.displayName}. ${option.description}")
+                                },
+                                label = { Text(option.displayName) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gestures_sensitivity_${option.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Interactive live Gesture Test Pad
         item {
             GestureTestPad(
                 lastResult = lastDetected,
+                sensitivity = sensitivity,
                 onGestureClassified = { viewModel.triggerDetectedGesture(it) },
                 viewModel = viewModel
             )
@@ -480,11 +543,15 @@ fun GesturesScreen(
 @Composable
 private fun GestureTestPad(
     lastResult: String,
+    sensitivity: GestureSensitivity,
     onGestureClassified: (GestureType) -> Unit,
     viewModel: MainViewModel
 ) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
     val activePathPoints = remember { mutableStateListOf<Offset>() }
     var pathVersion by remember { mutableStateOf(0) }
+    val pendingTapRef = remember { AtomicReference<Job?>(null) }
     val primaryColor = MaterialTheme.colorScheme.primary
     val surfaceColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -496,7 +563,7 @@ private fun GestureTestPad(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
-                text = "Live Gesture Test Pad",
+                text = "Quick Trigger Pad",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -512,42 +579,55 @@ private fun GestureTestPad(
                     .height(160.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.background)
-                    .pointerInput(Unit) {
+                    .pointerInput(sensitivity, density) {
+                        val engine = viewModel.gestureRecognitionEngine
                         awaitPointerEventScope {
                             while (true) {
-                                val pts = mutableListOf<PointF>()
-                                var maxFingers = 1
-                                val startTime = System.currentTimeMillis()
-                                val downEvent = awaitPointerEvent()
-                                if (downEvent.changes.none { it.pressed }) continue
+                                val event = awaitPointerEvent()
+                                val now = System.currentTimeMillis()
+                                var anyPressed = false
 
-                                activePathPoints.clear()
-                                val firstPos = downEvent.changes.first().position
-                                pts.add(PointF(firstPos.x, firstPos.y))
-                                activePathPoints.add(firstPos)
-                                maxFingers = maxOf(maxFingers, downEvent.changes.count { it.pressed })
+                                for (change in event.changes) {
+                                    val idInt = change.id.value.toInt()
+                                    val pos = change.position
+                                    when {
+                                        change.pressed && !change.previousPressed -> {
+                                            pendingTapRef.getAndSet(null)?.cancel()
+                                            engine.beginPointer(idInt, pos.x, pos.y, now)
+                                        }
+                                        change.pressed && change.previousPressed -> {
+                                            engine.movePointer(idInt, pos.x, pos.y, now)
+                                        }
+                                        !change.pressed && change.previousPressed -> {
+                                            engine.endPointer(idInt, pos.x, pos.y, now)
+                                        }
+                                    }
+                                    if (change.pressed) {
+                                        anyPressed = true
+                                        activePathPoints.add(pos)
+                                    }
+                                    change.consume()
+                                }
                                 pathVersion++
 
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val pressedChanges = event.changes.filter { it.pressed }
-                                    if (pressedChanges.isEmpty()) break
-                                    maxFingers = maxOf(maxFingers, pressedChanges.size)
-                                    val pos = pressedChanges.first().position
-                                    pts.add(PointF(pos.x, pos.y))
-                                    activePathPoints.add(pos)
+                                // Strictly wait until ALL fingers are lifted before deciding
+                                if (!anyPressed) {
+                                    val result = engine.finalizeIfAllLifted(now, density)
+                                    if (result != null) {
+                                        if (result.isPendingMultiTap) {
+                                            pendingTapRef.getAndSet(null)?.cancel()
+                                            pendingTapRef.set(scope.launch {
+                                                delay(sensitivity.multiTapWindowMs + 25L)
+                                                val settled = engine.consumePendingTap(System.currentTimeMillis())
+                                                settled?.gesture?.let(onGestureClassified)
+                                            })
+                                        } else {
+                                            pendingTapRef.getAndSet(null)?.cancel()
+                                            result.gesture?.let(onGestureClassified)
+                                        }
+                                    }
+                                    activePathPoints.clear()
                                     pathVersion++
-                                    event.changes.forEach { it.consume() }
-                                }
-
-                                val duration = System.currentTimeMillis() - startTime
-                                val gesture = viewModel.gestureRecognitionEngine.classifyPath(
-                                    points = pts,
-                                    fingerCount = maxFingers,
-                                    durationMs = duration
-                                )
-                                if (gesture != null) {
-                                    onGestureClassified(gesture)
                                 }
                             }
                         }

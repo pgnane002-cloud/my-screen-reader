@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsVoice
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -65,6 +66,7 @@ fun SettingsScreen(
     onOpenFocusDetail: () -> Unit,
     onOpenVoiceEngine: () -> Unit,
     onOpenScreenOverview: () -> Unit,
+    onOpenGestureTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -149,6 +151,16 @@ fun SettingsScreen(
                 accentColor = StatusActiveGreen,
                 onClick = onOpenScreenOverview,
                 testTag = "settings_open_screen_overview"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Test My Gestures",
+                subtitle = "Practice 1, 2, 3, and 4-finger gestures safely and hear what is detected.",
+                icon = Icons.Rounded.TouchApp,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenGestureTest,
+                testTag = "settings_open_gesture_test"
             )
         }
 

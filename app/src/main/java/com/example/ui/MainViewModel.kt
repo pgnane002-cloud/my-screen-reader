@@ -30,6 +30,7 @@ import com.example.data.model.TtsVoiceOption
 import com.example.data.model.VibrationStyle
 import com.example.data.model.VoiceCommandBinding
 import com.example.core.UpdateUiState
+import com.example.di.TestGestureReport
 import com.example.service.ScreenReaderAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -70,6 +71,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val windowBrightness: StateFlow<Float> = container.windowBrightness
     val openCameraModeEvents: SharedFlow<CameraExploreMode> = container.actionExecutor.openCameraModeEvents
     val openScreenOverviewEvents: SharedFlow<Unit> = container.actionExecutor.openScreenOverviewEvents
+    val isGestureTestMode: StateFlow<Boolean> = container.isGestureTestMode
+    val lastTestGestureReport: StateFlow<TestGestureReport> = container.lastTestGestureReport
 
     val hapticAudioEngine = container.hapticAudioEngine
     val earconSoundEngine = container.earconSoundEngine
@@ -484,5 +487,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun speakBilingualTtsTest() {
         container.ttsManager.speakBilingualTest()
+    }
+
+    // ---- Gesture Test Mode ----
+    fun setGestureTestMode(enabled: Boolean) {
+        container.setGestureTestMode(enabled)
+    }
+
+    fun reportTestGestureRecognized(gestureType: GestureType, detailSuffix: String = "") {
+        container.reportRecognizedTestGesture(gestureType, detailSuffix)
+    }
+
+    fun reportTestGestureUnrecognized(fingerCount: Int, directionLabel: String, distancePx: Float) {
+        container.reportUnrecognizedTestGesture(fingerCount, directionLabel, distancePx)
     }
 }

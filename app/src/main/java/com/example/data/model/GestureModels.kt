@@ -11,6 +11,48 @@ enum class GestureCategory(val displayName: String) {
     VOICE("Voice Command")
 }
 
+enum class GestureSensitivity(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val minSwipeDp: Float,
+    val tapMaxTravelDp: Float,
+    val multiTapWindowMs: Long,
+    val longPressMs: Long
+) {
+    LOW(
+        id = "low",
+        displayName = "Low",
+        description = "Needs longer swipes and steadier taps to avoid accidental triggers.",
+        minSwipeDp = 50f,
+        tapMaxTravelDp = 24f,
+        multiTapWindowMs = 380L,
+        longPressMs = 620L
+    ),
+    NORMAL(
+        id = "normal",
+        displayName = "Normal",
+        description = "Balanced distance and timing. Best for everyday use.",
+        minSwipeDp = 32f,
+        tapMaxTravelDp = 28f,
+        multiTapWindowMs = 480L,
+        longPressMs = 500L
+    ),
+    HIGH(
+        id = "high",
+        displayName = "High",
+        description = "Responds to shorter swipes and gives extra time for double or triple taps.",
+        minSwipeDp = 20f,
+        tapMaxTravelDp = 34f,
+        multiTapWindowMs = 600L,
+        longPressMs = 420L
+    );
+
+    companion object {
+        fun fromId(id: String): GestureSensitivity = entries.find { it.id == id } ?: NORMAL
+    }
+}
+
 /**
  * Complete catalog of customizable gestures. None are hardcoded to fixed actions.
  */
@@ -38,19 +80,28 @@ enum class GestureType(
     SWIPE_RIGHT_LEFT("swipe_right_left", "Swipe Right then Left", "Slide right and back left in one motion", GestureCategory.SWIPE_PATTERNS),
 
     // Multi-finger
+    TWO_FINGER_TAP("two_tap", "Two-Finger Tap", "Tap once with two fingers", GestureCategory.MULTI_FINGER),
+    TWO_FINGER_DOUBLE_TAP("two_double_tap", "Two-Finger Double Tap", "Tap twice with two fingers", GestureCategory.MULTI_FINGER),
+    TWO_FINGER_TRIPLE_TAP("two_triple_tap", "Two-Finger Triple Tap", "Tap three times with two fingers", GestureCategory.MULTI_FINGER),
     TWO_FINGER_SWIPE_UP("two_swipe_up", "Two-Finger Swipe Up", "Slide two fingers upward together", GestureCategory.MULTI_FINGER),
     TWO_FINGER_SWIPE_DOWN("two_swipe_down", "Two-Finger Swipe Down", "Slide two fingers downward together", GestureCategory.MULTI_FINGER),
     TWO_FINGER_SWIPE_LEFT("two_swipe_left", "Two-Finger Swipe Left", "Slide two fingers left together", GestureCategory.MULTI_FINGER),
     TWO_FINGER_SWIPE_RIGHT("two_swipe_right", "Two-Finger Swipe Right", "Slide two fingers right together", GestureCategory.MULTI_FINGER),
-    TWO_FINGER_DOUBLE_TAP("two_double_tap", "Two-Finger Double Tap", "Tap twice with two fingers", GestureCategory.MULTI_FINGER),
-    TWO_FINGER_TRIPLE_TAP("two_triple_tap", "Two-Finger Triple Tap", "Tap three times with two fingers", GestureCategory.MULTI_FINGER),
+    THREE_FINGER_TAP("three_tap", "Three-Finger Tap", "Tap once with three fingers", GestureCategory.MULTI_FINGER),
+    THREE_FINGER_DOUBLE_TAP("three_double_tap", "Three-Finger Double Tap", "Tap twice with three fingers", GestureCategory.MULTI_FINGER),
+    THREE_FINGER_TRIPLE_TAP("three_triple_tap", "Three-Finger Triple Tap", "Tap three times with three fingers", GestureCategory.MULTI_FINGER),
     THREE_FINGER_SWIPE_UP("three_swipe_up", "Three-Finger Swipe Up", "Slide three fingers upward together", GestureCategory.MULTI_FINGER),
     THREE_FINGER_SWIPE_DOWN("three_swipe_down", "Three-Finger Swipe Down", "Slide three fingers downward together", GestureCategory.MULTI_FINGER),
     THREE_FINGER_SWIPE_LEFT("three_swipe_left", "Three-Finger Swipe Left", "Slide three fingers left together", GestureCategory.MULTI_FINGER),
     THREE_FINGER_SWIPE_RIGHT("three_swipe_right", "Three-Finger Swipe Right", "Slide three fingers right together", GestureCategory.MULTI_FINGER),
-    THREE_FINGER_DOUBLE_TAP("three_double_tap", "Three-Finger Double Tap", "Tap twice with three fingers", GestureCategory.MULTI_FINGER),
     FOUR_FINGER_TAP("four_tap", "Four-Finger Tap", "Tap once with four fingers", GestureCategory.MULTI_FINGER),
-    FOUR_FINGER_SWIPE("four_swipe", "Four-Finger Swipe", "Slide four fingers in any direction", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_DOUBLE_TAP("four_double_tap", "Four-Finger Double Tap", "Tap twice with four fingers", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_TRIPLE_TAP("four_triple_tap", "Four-Finger Triple Tap", "Tap three times with four fingers", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_SWIPE_UP("four_swipe_up", "Four-Finger Swipe Up", "Slide four fingers upward together", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_SWIPE_DOWN("four_swipe_down", "Four-Finger Swipe Down", "Slide four fingers downward together", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_SWIPE_LEFT("four_swipe_left", "Four-Finger Swipe Left", "Slide four fingers left together", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_SWIPE_RIGHT("four_swipe_right", "Four-Finger Swipe Right", "Slide four fingers right together", GestureCategory.MULTI_FINGER),
+    FOUR_FINGER_SWIPE("four_swipe", "Four-Finger Swipe (Any Direction)", "Fallback when a directional four-finger swipe has no action", GestureCategory.MULTI_FINGER),
 
     // Shapes
     CIRCLE_CLOCKWISE("circle_cw", "Circle Clockwise", "Draw a circle to the right", GestureCategory.SHAPES),
@@ -217,7 +268,16 @@ object DefaultBindings {
         GestureType.THREE_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_LEFT.id, BuiltInAction.READ_BY_WORD.id),
         GestureType.THREE_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_RIGHT.id, BuiltInAction.READ_BY_CHARACTER.id),
         GestureType.THREE_FINGER_DOUBLE_TAP.id to GestureBinding(GestureType.THREE_FINGER_DOUBLE_TAP.id, BuiltInAction.BATTERY_LEVEL.id),
+        GestureType.TWO_FINGER_TAP.id to GestureBinding(GestureType.TWO_FINGER_TAP.id, BuiltInAction.NONE.id),
+        GestureType.THREE_FINGER_TAP.id to GestureBinding(GestureType.THREE_FINGER_TAP.id, BuiltInAction.NONE.id),
+        GestureType.THREE_FINGER_TRIPLE_TAP.id to GestureBinding(GestureType.THREE_FINGER_TRIPLE_TAP.id, BuiltInAction.NONE.id),
         GestureType.FOUR_FINGER_TAP.id to GestureBinding(GestureType.FOUR_FINGER_TAP.id, BuiltInAction.LOCATION_ADDRESS.id),
+        GestureType.FOUR_FINGER_DOUBLE_TAP.id to GestureBinding(GestureType.FOUR_FINGER_DOUBLE_TAP.id, BuiltInAction.NONE.id),
+        GestureType.FOUR_FINGER_TRIPLE_TAP.id to GestureBinding(GestureType.FOUR_FINGER_TRIPLE_TAP.id, BuiltInAction.NONE.id),
+        GestureType.FOUR_FINGER_SWIPE_UP.id to GestureBinding(GestureType.FOUR_FINGER_SWIPE_UP.id, BuiltInAction.NONE.id),
+        GestureType.FOUR_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.FOUR_FINGER_SWIPE_DOWN.id, BuiltInAction.NONE.id),
+        GestureType.FOUR_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.FOUR_FINGER_SWIPE_LEFT.id, BuiltInAction.NONE.id),
+        GestureType.FOUR_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.FOUR_FINGER_SWIPE_RIGHT.id, BuiltInAction.NONE.id),
         GestureType.FOUR_FINGER_SWIPE.id to GestureBinding(GestureType.FOUR_FINGER_SWIPE.id, BuiltInAction.OPEN_RECENTS.id),
         GestureType.CIRCLE_CLOCKWISE.id to GestureBinding(GestureType.CIRCLE_CLOCKWISE.id, BuiltInAction.OPEN_TACTILE_OBJECTS.id),
         GestureType.CIRCLE_COUNTER_CLOCKWISE.id to GestureBinding(GestureType.CIRCLE_COUNTER_CLOCKWISE.id, BuiltInAction.OPEN_BOOK_READER.id),

@@ -15,8 +15,10 @@ import com.example.data.PreferencesRepository
 import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.DefaultBindings
+import com.example.data.model.EarconType
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
+import com.example.data.model.GestureSensitivity
 import com.example.data.model.GestureType
 import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechLanguage
@@ -30,6 +32,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+data class TestGestureReport(
+    val headline: String,
+    val detail: String,
+    val recognized: Boolean,
+    val timestampMs: Long = System.currentTimeMillis()
+)
 
 class AppContainer(context: Context) {
 
@@ -65,6 +74,18 @@ class AppContainer(context: Context) {
 
     private val _windowBrightness = MutableStateFlow(0.8f)
     val windowBrightness: StateFlow<Float> = _windowBrightness.asStateFlow()
+
+    private val _isGestureTestMode = MutableStateFlow(false)
+    val isGestureTestMode: StateFlow<Boolean> = _isGestureTestMode.asStateFlow()
+
+    private val _lastTestGestureReport = MutableStateFlow(
+        TestGestureReport(
+            headline = "Ready to test",
+            detail = "Perform any 1, 2, 3, or 4-finger tap or swipe on the screen. No real action will run.",
+            recognized = true
+        )
+    )
+    val lastTestGestureReport: StateFlow<TestGestureReport> = _lastTestGestureReport.asStateFlow()
 
     val voiceCommandManager: VoiceCommandManager = VoiceCommandManager(
         context = appContext,
@@ -116,6 +137,7 @@ class AppContainer(context: Context) {
                 hapticAudioEngine.hapticsEnabled = settings.hapticEnabled
                 hapticAudioEngine.soundEnabled = settings.soundFeedbackEnabled
                 earconSoundEngine.masterSoundAllowed = settings.soundFeedbackEnabled
+                gestureRecognitionEngine.sensitivity = GestureSensitivity.fromId(settings.gestureSensitivityId)
                 voiceCommandManager.updateConfig(_currentVoiceCommands.value, settings.wakeWord)
                 ScreenReaderAccessibilityService.activeService.value?.applyExploreByTouchFlag(settings.exploreByTouchEnabled)
             }
@@ -150,9 +172,76 @@ class AppContainer(context: Context) {
         }
     }
 
-    fun handleGesture(gestureType: GestureType) {
-        val binding = _currentGestureBindings.value[gestureType.id]
+    fun setGestureTestMode(enabled: Boolean) {
+        _isGestureTestMode.value = enabled
+        gestureRecognitionEngine.clearPendingTap()
+        gestureRecognitionEngine.resetActiveTracking()
+    }
+
+    fun resolveEffectiveBinding(gestureType: GestureType): GestureBinding {
+        val direct = _currentGestureBindings.value[gestureType.id]
             ?: GestureBinding(gestureType.id, BuiltInAction.NONE.id)
+        if (!direct.isCustomRoutine && direct.actionId == BuiltInAction.NONE.id) {
+            if (gestureType == GestureType.FOUR_FINGER_SWIPE_UP ||
+                gestureType == GestureType.FOUR_FINGER_SWIPE_DOWN ||
+                gestureType == GestureType.FOUR_FINGER_SWIPE_LEFT ||
+                gestureType == GestureType.FOUR_FINGER_SWIPE_RIGHT
+            ) {
+                val fallback = _currentGestureBindings.value[GestureType.FOUR_FINGER_SWIPE.id]
+                if (fallback != null && (fallback.isCustomRoutine || fallback.actionId != BuiltInAction.NONE.id)) {
+                    return fallback
+                }
+            }
+        }
+        return direct
+    }
+
+    fun formatBindingLabel(binding: GestureBinding?): String {
+        if (binding == null) return "no action assigned"
+        if (binding.isCustomRoutine) return "Routine: ${binding.targetLabel}"
+        val builtIn = BuiltInAction.fromId(binding.actionId) ?: BuiltInAction.NONE
+        if (builtIn == BuiltInAction.NONE) return "no action assigned"
+        return if (binding.targetLabel.isNotBlank()) "${builtIn.displayName}: ${binding.targetLabel}" else builtIn.displayName
+    }
+
+    fun reportRecognizedTestGesture(gestureType: GestureType, detailSuffix: String = "") {
+        val binding = resolveEffectiveBinding(gestureType)
+        val assigned = formatBindingLabel(binding)
+        val spoken = if (assigned == "no action assigned") {
+            "Detected: ${gestureType.displayName}, no action assigned"
+        } else {
+            "Detected: ${gestureType.displayName}, assigned to: $assigned"
+        }
+        val detail = if (detailSuffix.isNotBlank()) "Assigned to: $assigned • $detailSuffix" else "Assigned to: $assigned"
+        _lastTestGestureReport.value = TestGestureReport(
+            headline = gestureType.displayName,
+            detail = detail,
+            recognized = true
+        )
+        earconSoundEngine.play(EarconType.ACTIVATE)
+        ttsManager.speak(spoken, flushQueue = true)
+    }
+
+    fun reportUnrecognizedTestGesture(fingerCount: Int, directionLabel: String, distancePx: Float) {
+        val fingersText = if (fingerCount > 0) fingerCount.toString() else "unknown"
+        val spoken = "Not recognised, fingers counted: $fingersText, direction: $directionLabel"
+        val detail = "Fingers counted: $fingersText • Direction: $directionLabel" +
+            if (distancePx > 0f) " • Distance: ${distancePx.toInt()} px" else ""
+        _lastTestGestureReport.value = TestGestureReport(
+            headline = "Not recognised",
+            detail = detail,
+            recognized = false
+        )
+        earconSoundEngine.play(EarconType.CANNOT_MOVE)
+        ttsManager.speak(spoken, flushQueue = true)
+    }
+
+    fun handleGesture(gestureType: GestureType) {
+        if (_isGestureTestMode.value) {
+            reportRecognizedTestGesture(gestureType, detailSuffix = "via system gesture")
+            return
+        }
+        val binding = resolveEffectiveBinding(gestureType)
         if (!binding.isCustomRoutine && binding.actionId == BuiltInAction.NONE.id) {
             return
         }

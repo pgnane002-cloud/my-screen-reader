@@ -47,6 +47,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
 import com.example.ui.screens.FocusDetailScreen
+import com.example.ui.screens.GestureTestScreen
 import com.example.ui.screens.GesturesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsScreen
@@ -66,6 +67,7 @@ object Routes {
     const val FOCUS_DETAIL = "focus_detail"
     const val VOICE_ENGINE = "voice_engine"
     const val SCREEN_OVERVIEW = "screen_overview"
+    const val GESTURE_TEST = "gesture_test"
 }
 
 private val secondaryRoutes = setOf(
@@ -73,7 +75,8 @@ private val secondaryRoutes = setOf(
     Routes.SOUND_FEEDBACK,
     Routes.FOCUS_DETAIL,
     Routes.VOICE_ENGINE,
-    Routes.SCREEN_OVERVIEW
+    Routes.SCREEN_OVERVIEW,
+    Routes.GESTURE_TEST
 )
 
 private data class NavTab(
@@ -214,7 +217,10 @@ fun AppNavigation(viewModel: MainViewModel) {
                         }
                         composable(Routes.GESTURES) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                                GesturesScreen(viewModel = viewModel)
+                                GesturesScreen(
+                                    viewModel = viewModel,
+                                    onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) }
+                                )
                             }
                         }
                         composable(Routes.AUTOMATIONS) {
@@ -233,7 +239,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenSoundFeedback = { navController.navigate(Routes.SOUND_FEEDBACK) },
                                     onOpenFocusDetail = { navController.navigate(Routes.FOCUS_DETAIL) },
                                     onOpenVoiceEngine = { navController.navigate(Routes.VOICE_ENGINE) },
-                                    onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) }
+                                    onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) },
+                                    onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) }
                                 )
                             }
                         }
@@ -276,6 +283,12 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onBack = { navController.popBackStack() }
                                 )
                             }
+                        }
+                        composable(Routes.GESTURE_TEST) {
+                            GestureTestScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() }
+                            )
                         }
                     }
                 }
