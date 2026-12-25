@@ -63,40 +63,15 @@ MyScreenReader/
 1. Export or unzip this project folder on your computer (or push directly using Git / AI Studio GitHub button).
 2. On your GitHub repository page, click **uploading an existing file**, drag all files and folders (make sure `.github/workflows/build.yml` is included), and click **Commit changes**.
 
-### 3. One-Time Setup: Fixed Signing Key (`DEBUG_KEYSTORE_BASE64`)
-So every future APK has the exact same signature and can **update cleanly over your installed app without uninstalling**, create one fixed debug keystore once and store it in GitHub Secrets:
+### 3. Permanent Fixed Signing Key (No Secret Needed)
+This project uses one permanent debug signing key already committed in the repository root as `debug.keystore.base64` (no GitHub secret required). Every GitHub Actions build automatically restores `debug.keystore` from `debug.keystore.base64`, so every future APK shares the exact same signature and installs cleanly over the previous version.
 
-1. On any computer (or terminal with Java/JDK installed), run:
-   ```bash
-   keytool -genkeypair -v \
-     -keystore debug.keystore \
-     -storepass android \
-     -alias androiddebugkey \
-     -keypass android \
-     -keyalg RSA \
-     -keysize 2048 \
-     -validity 10000 \
-     -dname "CN=Android Debug,O=Android,C=US"
-   ```
-2. Convert `debug.keystore` into a single-line base64 string:
-   - **Linux / macOS**:
-     ```bash
-     base64 -w 0 debug.keystore > debug.keystore.b64
-     ```
-     *(On macOS, use `base64 -i debug.keystore | tr -d '\n' > debug.keystore.b64`.)*
-   - **Windows PowerShell**:
-     ```powershell
-     [Convert]::ToBase64String([IO.File]::ReadAllBytes("debug.keystore")) | Set-Content debug.keystore.b64
-     ```
-3. Open your GitHub repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
-4. Name: `DEBUG_KEYSTORE_BASE64`
-5. Secret value: paste the full contents of `debug.keystore.b64`, then click **Add secret**.
-6. Keep your `debug.keystore` file private (never commit it to GitHub).
+> **One-time note:** If your phone currently has an older build installed that was signed with a temporary random key, uninstall that old copy **once** before installing `v5`. After that, all future updates will install directly without uninstalling.
 
 ### 4. Automatic Release & First Install
 1. Open your repository on GitHub and click **Actions** → **Build & Release Android APK**.
 2. Wait 3–5 minutes for the green checkmark.
-3. On the right side of your repo page, click **Releases** → latest release (e.g. `v3`).
+3. On the right side of your repo page, click **Releases** → latest release (e.g. `v5`).
 4. Download **`MyScreenReader.apk`** directly (no ZIP needed!). The Actions artifact is also kept as a backup.
 5. Install `MyScreenReader.apk` on your phone (allow **Install unknown apps** if asked).
 

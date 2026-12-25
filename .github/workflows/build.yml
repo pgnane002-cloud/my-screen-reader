@@ -30,26 +30,18 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Restore fixed debug keystore from secret
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Restore committed fixed debug keystore
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
-            echo "Restored fixed signing keystore from DEBUG_KEYSTORE_BASE64 secret."
+          if [ -f "debug.keystore.base64" ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Restored fixed signing keystore from committed debug.keystore.base64."
+          elif [ -f "debug.keystore" ]; then
+            echo "Using committed debug.keystore from repository root."
           else
-            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not set yet! Generating temporary keystore. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so future APKs share the same signature and can update over existing installs."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::Neither debug.keystore.base64 nor debug.keystore was found in the repository root! Refusing to generate a random keystore so app signature stays permanent."
+            exit 1
           fi
-          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:" || true
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:"
 
       - name: Read versionCode and versionName from app/build.gradle.kts
         id: version
