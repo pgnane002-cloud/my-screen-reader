@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AutomationRoutine
 import com.example.data.model.CustomSoundScheme
@@ -49,6 +51,8 @@ class PreferencesRepository(private val context: Context) {
         val SOUND_FEEDBACK = stringPreferencesKey("sound_feedback_settings_json")
         val FOCUS_SETTINGS = stringPreferencesKey("focus_settings_json")
         val GESTURE_BINDINGS = stringPreferencesKey("gesture_bindings_json")
+        val GESTURE_DEFAULTS_VERSION = intPreferencesKey("gesture_defaults_version")
+        val CUSTOMIZED_GESTURE_IDS = stringSetPreferencesKey("customized_gesture_ids")
         val VOICE_COMMANDS = stringPreferencesKey("voice_commands_json")
         val AUTOMATION_ROUTINES = stringPreferencesKey("automation_routines_json")
     }
@@ -81,14 +85,48 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val gestureBindings: Flow<Map<String, GestureBinding>> = context.dataStore.data.map { prefs ->
-        val defaults = DefaultBindings.gestures().toMutableMap()
-        val raw = prefs[Keys.GESTURE_BINDINGS]
-        if (!raw.isNullOrBlank()) {
-            runCatching { gestureListAdapter.fromJson(raw) }.getOrNull()?.forEach { binding ->
-                defaults[binding.gestureId] = binding
+        val savedVersion = prefs[Keys.GESTURE_DEFAULTS_VERSION] ?: 1
+        val customized = prefs[Keys.CUSTOMIZED_GESTURE_IDS] ?: emptySet()
+        mergeGestureBindings(prefs[Keys.GESTURE_BINDINGS], savedVersion, customized)
+    }
+
+    private fun mergeGestureBindings(
+        rawJson: String?,
+        savedVersion: Int,
+        customizedIds: Set<String>
+    ): Map<String, GestureBinding> {
+        val merged = DefaultBindings.gestures().toMutableMap()
+        if (rawJson.isNullOrBlank()) return merged
+
+        val legacyV1 = DefaultBindings.legacyV1GestureDefaults()
+        val parsed = runCatching { gestureListAdapter.fromJson(rawJson) }.getOrNull() ?: return merged
+        for (binding in parsed) {
+            val isUntouchedV1Default = savedVersion < DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION &&
+                binding.gestureId !in customizedIds &&
+                !binding.isCustomRoutine &&
+                binding.targetLabel.isBlank() &&
+                binding.targetValue.isBlank() &&
+                legacyV1[binding.gestureId] == binding.actionId
+            if (!isUntouchedV1Default) {
+                merged[binding.gestureId] = binding
             }
         }
-        defaults
+        return merged
+    }
+
+    /**
+     * Persists the one-time upgrade of untouched v1 gesture defaults to v2 defaults,
+     * leaving every user-customized gesture untouched.
+     */
+    suspend fun migrateGestureDefaultsIfNeeded() {
+        context.dataStore.edit { prefs ->
+            val savedVersion = prefs[Keys.GESTURE_DEFAULTS_VERSION] ?: 1
+            if (savedVersion >= DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION) return@edit
+            val customized = prefs[Keys.CUSTOMIZED_GESTURE_IDS] ?: emptySet()
+            val merged = mergeGestureBindings(prefs[Keys.GESTURE_BINDINGS], savedVersion, customized)
+            prefs[Keys.GESTURE_BINDINGS] = gestureListAdapter.toJson(merged.values.toList())
+            prefs[Keys.GESTURE_DEFAULTS_VERSION] = DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION
+        }
     }
 
     val voiceCommands: Flow<List<VoiceCommandBinding>> = context.dataStore.data.map { prefs ->
@@ -170,16 +208,23 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateGestureBinding(binding: GestureBinding) {
-        val current = gestureBindings.first().toMutableMap()
-        current[binding.gestureId] = binding
         context.dataStore.edit { prefs ->
+            val savedVersion = prefs[Keys.GESTURE_DEFAULTS_VERSION] ?: 1
+            val customized = (prefs[Keys.CUSTOMIZED_GESTURE_IDS] ?: emptySet()).toMutableSet()
+            val current = mergeGestureBindings(prefs[Keys.GESTURE_BINDINGS], savedVersion, customized).toMutableMap()
+            current[binding.gestureId] = binding
+            customized.add(binding.gestureId)
             prefs[Keys.GESTURE_BINDINGS] = gestureListAdapter.toJson(current.values.toList())
+            prefs[Keys.CUSTOMIZED_GESTURE_IDS] = customized
+            prefs[Keys.GESTURE_DEFAULTS_VERSION] = DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION
         }
     }
 
     suspend fun resetGestureBindings() {
         context.dataStore.edit { prefs ->
             prefs[Keys.GESTURE_BINDINGS] = gestureListAdapter.toJson(DefaultBindings.gestures().values.toList())
+            prefs[Keys.CUSTOMIZED_GESTURE_IDS] = emptySet()
+            prefs[Keys.GESTURE_DEFAULTS_VERSION] = DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION
         }
     }
 
@@ -241,6 +286,8 @@ class PreferencesRepository(private val context: Context) {
                     val merged = DefaultBindings.gestures().toMutableMap()
                     parsed.gestureBindings.forEach { merged[it.gestureId] = it }
                     prefs[Keys.GESTURE_BINDINGS] = gestureListAdapter.toJson(merged.values.toList())
+                    prefs[Keys.CUSTOMIZED_GESTURE_IDS] = parsed.gestureBindings.map { it.gestureId }.toSet()
+                    prefs[Keys.GESTURE_DEFAULTS_VERSION] = DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION
                 }
                 if (parsed.voiceCommands.isNotEmpty()) {
                     prefs[Keys.VOICE_COMMANDS] = voiceListAdapter.toJson(parsed.voiceCommands)

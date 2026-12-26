@@ -145,25 +145,42 @@ data class FocusSettings(
     val readDecorativeImages: Boolean = false
 )
 
-enum class NavigationMode(val id: String, val displayName: String, val pluralEmptyName: String) {
-    DEFAULT("default", "Default Items", "items"),
-    HEADINGS("headings", "Headings", "headings"),
+enum class NavigationMode(
+    val id: String,
+    val displayName: String,
+    val pluralEmptyName: String,
+    val readingControlLabel: String = displayName
+) {
+    DEFAULT("default", "Default Items", "items", "Default"),
+    HEADINGS("headings", "Headings", "headings", "Headings"),
     HEADING_1("heading_1", "Heading Level 1", "level 1 headings"),
     HEADING_2("heading_2", "Heading Level 2", "level 2 headings"),
     HEADING_3("heading_3", "Heading Level 3", "level 3 headings"),
-    BUTTONS("buttons", "Buttons", "buttons"),
-    LINKS("links", "Links", "links"),
-    CONTROLS("controls", "Controls", "controls"),
-    EDIT_BOXES("edit_boxes", "Edit Boxes", "edit boxes"),
+    BUTTONS("buttons", "Buttons", "buttons", "Buttons"),
+    LINKS("links", "Links", "links", "Links"),
+    CONTROLS("controls", "Controls", "controls", "Controls"),
+    EDIT_BOXES("edit_boxes", "Edit Boxes", "edit boxes", "Edit boxes"),
     IMAGES("images", "Images", "images"),
     LISTS("lists", "Lists", "lists"),
     LANDMARKS("landmarks", "Landmarks", "sections"),
-    CHARACTERS("characters", "Characters", "characters"),
-    WORDS("words", "Words", "words"),
-    LINES("lines", "Lines", "lines"),
+    CHARACTERS("characters", "Characters", "characters", "Characters"),
+    WORDS("words", "Words", "words", "Words"),
+    LINES("lines", "Lines", "lines", "Lines"),
     PARAGRAPHS("paragraphs", "Paragraphs", "paragraphs");
 
     companion object {
+        val readingControls: List<NavigationMode> = listOf(
+            DEFAULT,
+            HEADINGS,
+            BUTTONS,
+            LINKS,
+            CONTROLS,
+            EDIT_BOXES,
+            CHARACTERS,
+            WORDS,
+            LINES
+        )
+
         fun fromId(id: String): NavigationMode = entries.find { it.id == id } ?: DEFAULT
     }
 }

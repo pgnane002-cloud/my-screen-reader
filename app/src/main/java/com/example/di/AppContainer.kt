@@ -155,6 +155,7 @@ class AppContainer(context: Context) {
             }
         }
         appScope.launch {
+            preferencesRepository.migrateGestureDefaultsIfNeeded()
             preferencesRepository.gestureBindings.collect { map ->
                 _currentGestureBindings.value = map
             }

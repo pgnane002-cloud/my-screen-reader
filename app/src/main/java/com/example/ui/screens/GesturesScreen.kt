@@ -114,6 +114,7 @@ fun GesturesScreen(
     var selectedCategory by remember { mutableStateOf<GestureCategory?>(null) }
     var editingGesture by remember { mutableStateOf<GestureType?>(null) }
     var showAddVoiceDialog by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -169,42 +170,50 @@ fun GesturesScreen(
 
         // Import / Export / Reset controls
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { viewModel.shareExportedJson() },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("gestures_export_json"),
-                    shape = RoundedCornerShape(14.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Export", maxLines = 1)
+                    OutlinedButton(
+                        onClick = { viewModel.shareExportedJson() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("gestures_export_json"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("gestures_import_json"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", maxLines = 1)
+                    }
                 }
                 OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                    onClick = {
+                        viewModel.speak("Reset gestures to default? Please confirm.")
+                        showResetConfirmDialog = true
+                    },
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("gestures_import_json"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = { viewModel.resetGestures() },
-                    modifier = Modifier
+                        .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("gestures_reset_defaults"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset default gestures", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Reset gestures to default", maxLines = 1)
                 }
             }
         }
@@ -535,6 +544,41 @@ fun GesturesScreen(
                     )
                 )
                 showAddVoiceDialog = false
+            }
+        )
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            title = { Text("Reset gestures to default?") },
+            text = {
+                Text(
+                    "All gestures will return to their default actions (including 1-finger scroll up/down, 2-finger reading controls, and 3-finger first/last item). Your saved routines and voice commands will be kept."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.resetGestures()
+                        showResetConfirmDialog = false
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("gestures_reset_confirm")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("gestures_reset_cancel")
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }

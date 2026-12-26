@@ -84,8 +84,8 @@ class AccessibilityActionExecutor(
             BuiltInAction.PREVIOUS_ITEM -> requireService(service, null) { it.moveFocusPrevious() }
             BuiltInAction.FIRST_ITEM -> requireService(service, null) { it.moveFocusFirst() }
             BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
-            BuiltInAction.SCROLL_UP -> requireService(service, "Scrolling up") { it.scrollScreen(false) }
-            BuiltInAction.SCROLL_DOWN -> requireService(service, "Scrolling down") { it.scrollScreen(true) }
+            BuiltInAction.SCROLL_UP -> requireService(service, null) { it.scrollScreen(false) }
+            BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.scrollScreen(true) }
             BuiltInAction.ACTIVATE_ITEM -> requireService(service, null) { it.activateFocused() }
             BuiltInAction.LONG_PRESS_ITEM -> requireService(service, null) { it.longPressFocused() }
 

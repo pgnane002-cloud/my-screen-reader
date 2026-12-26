@@ -22,11 +22,19 @@ import com.example.data.model.ReadingGranularity
 import com.example.data.model.ScreenStopSummary
 import com.example.data.model.SoundTimingMode
 import com.example.data.model.TouchRecordAction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 class ScreenReaderAccessibilityService : AccessibilityService() {
 
@@ -62,6 +70,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastHandledGestureAtMs: Long = 0L
     private var textUnitIndex: Int = -1
     private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeScrollJob: Job? = null
 
     @Volatile
     private var currentFocusSettings: FocusSettings = FocusSettings()
@@ -109,6 +119,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        activeScrollJob?.cancel()
+        serviceScope.cancel()
         _activeService.value = null
         _isRunning.value = false
         app?.container?.sensorGestureDetector?.stop()
@@ -360,23 +372,29 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---- Navigation Modes ----
+    // ---- Navigation Modes (Reading Controls) ----
     fun setNavigationMode(mode: NavigationMode) {
         _currentNavMode.value = mode
         textUnitIndex = -1
         app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
-        app?.container?.ttsManager?.speak(mode.displayName, flushQueue = true, delayMs = beforeSpeechDelayMs())
+        app?.container?.ttsManager?.speak(
+            "Reading control: ${mode.readingControlLabel}",
+            flushQueue = true,
+            delayMs = beforeSpeechDelayMs()
+        )
     }
 
     fun cycleNavigationMode(forward: Boolean) {
-        val modes = NavigationMode.entries
-        val currentIdx = modes.indexOf(_currentNavMode.value).coerceAtLeast(0)
-        val nextIdx = if (forward) {
-            (currentIdx + 1) % modes.size
+        val controls = NavigationMode.readingControls
+        val currentIdx = controls.indexOf(_currentNavMode.value)
+        val nextIdx = if (currentIdx < 0) {
+            if (forward) 0 else controls.lastIndex
+        } else if (forward) {
+            (currentIdx + 1) % controls.size
         } else {
-            if (currentIdx == 0) modes.lastIndex else currentIdx - 1
+            if (currentIdx == 0) controls.lastIndex else currentIdx - 1
         }
-        setNavigationMode(modes[nextIdx])
+        setNavigationMode(controls[nextIdx])
     }
 
     fun setGranularity(newGranularity: ReadingGranularity) {
@@ -513,21 +531,20 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         } else if (currentPos < filtered.lastIndex) {
             currentPos + 1
         } else {
-            // Already at last matching stop
-            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            if (mode != NavigationMode.DEFAULT) {
-                app?.container?.ttsManager?.speak("No more ${mode.pluralEmptyName}", delayMs = beforeSpeechDelayMs())
-            } else {
-                app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
-                app?.container?.ttsManager?.speak("Last item", delayMs = beforeSpeechDelayMs())
-            }
+            // Reached last visible item: automatically scroll forward and continue if more items exist
+            scrollAndFocus(
+                forward = true,
+                filterMode = mode,
+                preferLastNew = false,
+                isAutoScroll = true
+            )
             return
         }
         val target = filtered[targetPos]
         focusedIndex = target.index
         focusAndSpeakStop(
             stop = target,
-            boundary = (targetPos == filtered.lastIndex),
+            boundary = false,
             directionEarcon = EarconType.FOCUS_NEXT
         )
     }
@@ -551,20 +568,20 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         } else if (currentPos > 0) {
             currentPos - 1
         } else {
-            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            if (mode != NavigationMode.DEFAULT) {
-                app?.container?.ttsManager?.speak("No previous ${mode.pluralEmptyName}", delayMs = beforeSpeechDelayMs())
-            } else {
-                app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
-                app?.container?.ttsManager?.speak("First item", delayMs = beforeSpeechDelayMs())
-            }
+            // Reached first visible item: automatically scroll backward and continue if more items exist
+            scrollAndFocus(
+                forward = false,
+                filterMode = mode,
+                preferLastNew = true,
+                isAutoScroll = true
+            )
             return
         }
         val target = filtered[targetPos]
         focusedIndex = target.index
         focusAndSpeakStop(
             stop = target,
-            boundary = (targetPos == 0),
+            boundary = false,
             directionEarcon = EarconType.FOCUS_PREV
         )
     }
@@ -573,20 +590,32 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         val stops = rebuildStops()
         if (stops.isEmpty()) {
             app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("No items on screen", delayMs = beforeSpeechDelayMs())
             return
         }
         focusedIndex = stops.first().index
-        focusAndSpeakStop(stops.first(), boundary = true, directionEarcon = EarconType.FOCUS_PREV)
+        focusAndSpeakStop(
+            stop = stops.first(),
+            boundary = true,
+            directionEarcon = EarconType.FOCUS_PREV,
+            spokenPrefix = "First item"
+        )
     }
 
     fun moveFocusLast() {
         val stops = rebuildStops()
         if (stops.isEmpty()) {
             app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("No items on screen", delayMs = beforeSpeechDelayMs())
             return
         }
         focusedIndex = stops.last().index
-        focusAndSpeakStop(stops.last(), boundary = true, directionEarcon = EarconType.FOCUS_NEXT)
+        focusAndSpeakStop(
+            stop = stops.last(),
+            boundary = true,
+            directionEarcon = EarconType.FOCUS_NEXT,
+            spokenPrefix = "Last item"
+        )
     }
 
     private fun isTextGranularityMode(mode: NavigationMode): Boolean {
@@ -630,7 +659,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private fun focusAndSpeakStop(
         stop: FocusNodeTree.FocusStop,
         boundary: Boolean,
-        directionEarcon: EarconType?
+        directionEarcon: EarconType?,
+        spokenPrefix: String? = null
     ) {
         lastFocusedNode = stop.node
         lastFocusedStop = stop
@@ -642,8 +672,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         lastSpokenKey = "${stop.bounds.toShortString()}|${stop.spokenText}"
         lastSpokenAtMs = now
         runCatching { stop.node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }
+        val fullText = if (!spokenPrefix.isNullOrBlank()) {
+            "$spokenPrefix. ${stop.spokenText}"
+        } else {
+            stop.spokenText
+        }
         announceStop(
-            spokenText = stop.spokenText,
+            spokenText = fullText,
             earconType = stop.earconType,
             sliderFraction = stop.sliderFraction,
             boundary = boundary,
@@ -696,20 +731,385 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun scrollScreen(forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val ok = findScrollableNode(root)?.performAction(action) ?: false
-        app?.container?.earconSoundEngine?.play(if (ok) EarconType.FOCUS_NEXT else EarconType.CANNOT_MOVE)
-        return ok
+        return scrollAndFocus(
+            forward = forward,
+            filterMode = null,
+            preferLastNew = false,
+            isAutoScroll = false
+        )
     }
 
-    private fun findScrollableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isScrollable) return node
-        for (i in 0 until node.childCount) {
-            findScrollableNode(node.getChild(i))?.let { return it }
+    private fun scrollAndFocus(
+        forward: Boolean,
+        filterMode: NavigationMode?,
+        preferLastNew: Boolean,
+        isAutoScroll: Boolean
+    ): Boolean {
+        if (activeScrollJob?.isActive == true) {
+            return false
         }
-        return null
+        activeScrollJob = serviceScope.launch {
+            performSmartScroll(
+                forward = forward,
+                filterMode = filterMode,
+                preferLastNew = preferLastNew,
+                isAutoScroll = isAutoScroll
+            )
+        }
+        return true
+    }
+
+    private suspend fun performSmartScroll(
+        forward: Boolean,
+        filterMode: NavigationMode?,
+        preferLastNew: Boolean,
+        isAutoScroll: Boolean
+    ) {
+        val beforeStops = rebuildStops()
+        val beforeKeys = beforeStops.map { stopIdentityKey(it) }.toSet()
+        val beforePositions = beforeStops.associate { stopIdentityKey(it) to it.bounds.top }
+        val anchorNode = findCurrentNode()
+
+        val targetNode = findBestScrollableNode(anchorNode, forward)
+        val scrollBounds = Rect()
+        if (targetNode != null) {
+            runCatching { targetNode.getBoundsInScreen(scrollBounds) }
+        }
+        if (scrollBounds.isEmpty) {
+            val metrics = resources.displayMetrics
+            scrollBounds.set(0, 0, metrics.widthPixels, metrics.heightPixels)
+        }
+
+        // Step 1: Try AccessibilityNodeInfo scroll action on nearest scrollable ancestor / largest scrollable area
+        var afterStops = beforeStops
+        var changed = false
+        if (targetNode != null) {
+            val performed = performNodeScrollAction(targetNode, forward)
+            if (performed) {
+                delay(260L)
+                afterStops = rebuildStops()
+                changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                if (!changed) {
+                    delay(220L)
+                    afterStops = rebuildStops()
+                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                }
+            }
+        }
+
+        // Step 2: If action failed or content did not visibly move, dispatch a real finger drag swipe (opposite direction)
+        if (!changed) {
+            val gestureOk = dispatchScrollSwipe(scrollBounds, forward)
+            if (gestureOk) {
+                delay(320L)
+                afterStops = rebuildStops()
+                changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                if (!changed) {
+                    delay(220L)
+                    afterStops = rebuildStops()
+                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                }
+            }
+        }
+
+        // Step 3: Announce result clearly
+        if (!changed) {
+            app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            val edgeMessage = when {
+                isAutoScroll && filterMode != null && filterMode != NavigationMode.DEFAULT -> {
+                    if (forward) "No more ${filterMode.pluralEmptyName}" else "No previous ${filterMode.pluralEmptyName}"
+                }
+                forward -> "End of list"
+                else -> "Start of list"
+            }
+            app?.container?.ttsManager?.speak(edgeMessage, flushQueue = true, delayMs = beforeSpeechDelayMs())
+            return
+        }
+
+        val effectiveStops = if (filterMode != null && filterMode != NavigationMode.DEFAULT) {
+            FocusNodeTree.filterByMode(afterStops, filterMode)
+        } else {
+            afterStops
+        }
+
+        val nextStop = findBestFocusAfterScroll(
+            stops = effectiveStops,
+            allStops = afterStops,
+            beforeKeys = beforeKeys,
+            beforePositions = beforePositions,
+            scrollBounds = scrollBounds,
+            forward = forward,
+            preferLastNew = preferLastNew
+        )
+
+        if (nextStop == null) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
+            val msg = if (filterMode != null && filterMode != NavigationMode.DEFAULT) {
+                if (forward) "No more ${filterMode.pluralEmptyName}" else "No previous ${filterMode.pluralEmptyName}"
+            } else {
+                if (forward) "Scrolled down" else "Scrolled up"
+            }
+            app?.container?.ttsManager?.speak(msg, flushQueue = true, delayMs = beforeSpeechDelayMs())
+            return
+        }
+
+        focusedIndex = nextStop.index
+        focusAndSpeakStop(
+            stop = nextStop,
+            boundary = false,
+            directionEarcon = if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV,
+            spokenPrefix = if (forward) "Scrolled down" else "Scrolled up"
+        )
+    }
+
+    private fun performNodeScrollAction(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val primary = if (forward) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        }
+        val directional = if (forward) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+        } else {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        }
+        val primaryOk = runCatching { node.performAction(primary) }.getOrDefault(false)
+        if (primaryOk) return true
+        val supportsDirectional = node.actionList.any { it.id == directional }
+        if (supportsDirectional) {
+            return runCatching { node.performAction(directional) }.getOrDefault(false)
+        }
+        return false
+    }
+
+    private fun findBestScrollableNode(
+        anchorNode: AccessibilityNodeInfo?,
+        forward: Boolean
+    ): AccessibilityNodeInfo? {
+        // 1. Walk ancestors of the currently focused node (nearest scrollable ancestor first)
+        var current = anchorNode
+        var depth = 0
+        var fallbackAncestor: AccessibilityNodeInfo? = null
+        while (current != null && depth < 32) {
+            val isVisible = runCatching { current.isVisibleToUser }.getOrDefault(false)
+            if (isVisible) {
+                val bounds = Rect().also { runCatching { current.getBoundsInScreen(it) } }
+                val verticallySized = bounds.height() >= 140 && bounds.width() >= 100
+                val supportsDir = supportsScrollInDirection(current, forward)
+                val isScrollableContainer = current.isScrollable || supportsAnyScrollAction(current)
+                if (supportsDir && verticallySized && isLikelyVerticalContainer(current, bounds)) {
+                    return current
+                }
+                if (fallbackAncestor == null && isScrollableContainer && verticallySized) {
+                    fallbackAncestor = current
+                }
+            }
+            current = runCatching { current.parent }.getOrNull()
+            depth++
+        }
+        if (fallbackAncestor != null) return fallbackAncestor
+
+        // 2. Otherwise search rootInActiveWindow (and interactive windows if needed) for the largest scrollable area
+        val roots = buildList {
+            rootInActiveWindow?.let { add(it) }
+            runCatching { windows }.getOrNull()?.forEach { win ->
+                val winRoot = win.root
+                if (winRoot != null && winRoot != rootInActiveWindow) {
+                    add(winRoot)
+                }
+            }
+        }
+
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        val supportsDirCandidates = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        for (root in roots) {
+            collectScrollableCandidates(root, forward, 0, supportsDirCandidates, candidates)
+            if (supportsDirCandidates.isNotEmpty()) break
+        }
+        val bestPool = if (supportsDirCandidates.isNotEmpty()) supportsDirCandidates else candidates
+        return bestPool
+            .sortedByDescending { (node, rect) ->
+                val area = rect.width().toLong() * rect.height().toLong()
+                val verticalBonus = if (isLikelyVerticalContainer(node, rect)) 1_000_000_000L else 0L
+                verticalBonus + area
+            }
+            .firstOrNull()?.first
+    }
+
+    private fun collectScrollableCandidates(
+        node: AccessibilityNodeInfo?,
+        forward: Boolean,
+        depth: Int,
+        directionalOut: MutableList<Pair<AccessibilityNodeInfo, Rect>>,
+        anyScrollOut: MutableList<Pair<AccessibilityNodeInfo, Rect>>
+    ) {
+        if (node == null || depth > 40) return
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+        if (!visible) return
+        val bounds = Rect().also { runCatching { node.getBoundsInScreen(it) } }
+        if (bounds.width() >= 100 && bounds.height() >= 120) {
+            if (supportsScrollInDirection(node, forward)) {
+                directionalOut.add(node to bounds)
+            } else if (node.isScrollable || supportsAnyScrollAction(node)) {
+                anyScrollOut.add(node to bounds)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            collectScrollableCandidates(node.getChild(i), forward, depth + 1, directionalOut, anyScrollOut)
+        }
+    }
+
+    private fun supportsScrollInDirection(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val actions = runCatching { node.actionList }.getOrNull() ?: return false
+        val primary = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val directional = if (forward) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+        } else {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        }
+        return actions.any { it.id == primary || it.id == directional }
+    }
+
+    private fun supportsAnyScrollAction(node: AccessibilityNodeInfo): Boolean {
+        val actions = runCatching { node.actionList }.getOrNull() ?: return false
+        val downId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+        val upId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        return actions.any {
+            it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ||
+                it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ||
+                it.id == downId ||
+                it.id == upId
+        }
+    }
+
+    private fun isLikelyVerticalContainer(node: AccessibilityNodeInfo, bounds: Rect): Boolean {
+        val cls = node.className?.toString()?.lowercase().orEmpty()
+        if (cls.contains("horizontalscrollview")) return false
+        val collection = node.collectionInfo
+        if (collection != null && collection.rowCount == 1 && collection.columnCount > 1) return false
+        return bounds.height() >= (bounds.width() * 0.4f) ||
+            cls.contains("recyclerview") ||
+            cls.contains("listview") ||
+            cls.contains("scrollview") ||
+            cls.contains("webview")
+    }
+
+    private suspend fun dispatchScrollSwipe(containerBounds: Rect, forward: Boolean): Boolean {
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels.toFloat().coerceAtLeast(320f)
+        val screenH = metrics.heightPixels.toFloat().coerceAtLeast(480f)
+
+        val left = containerBounds.left.toFloat().coerceIn(0f, screenW)
+        val right = containerBounds.right.toFloat().coerceIn(0f, screenW)
+        val top = containerBounds.top.toFloat().coerceIn(0f, screenH)
+        val bottom = containerBounds.bottom.toFloat().coerceIn(0f, screenH)
+
+        val width = (right - left).coerceAtLeast(100f)
+        val height = (bottom - top).coerceAtLeast(160f)
+
+        val x = (left + width * 0.5f).coerceIn(screenW * 0.15f, screenW * 0.85f)
+        val inset = maxOf(height * 0.18f, 40f)
+        var startSafeTop = (top + inset).coerceIn(screenH * 0.12f, screenH * 0.82f)
+        var startSafeBottom = (bottom - inset).coerceIn(screenH * 0.18f, screenH * 0.86f)
+        if (startSafeBottom - startSafeTop < 120f) {
+            startSafeTop = screenH * 0.24f
+            startSafeBottom = screenH * 0.78f
+        }
+
+        // Scroll forward (down to reveal next items below) => drag finger UP
+        // Scroll backward (up to reveal previous items above) => drag finger DOWN
+        val startY = if (forward) startSafeBottom else startSafeTop
+        val endY = if (forward) startSafeTop else startSafeBottom
+
+        val path = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 360L)
+        return dispatchStroke(stroke)
+    }
+
+    private fun stopIdentityKey(stop: FocusNodeTree.FocusStop): String {
+        return "${stop.label}|${stop.roleName}"
+    }
+
+    private fun hasScrollChanged(
+        beforeStops: List<FocusNodeTree.FocusStop>,
+        afterStops: List<FocusNodeTree.FocusStop>,
+        beforeKeys: Set<String>,
+        beforePositions: Map<String, Int>,
+        scrollBounds: Rect,
+        forward: Boolean
+    ): Boolean {
+        if (afterStops.isEmpty() && beforeStops.isEmpty()) return false
+        val afterInArea = filterStopsInArea(afterStops, scrollBounds)
+        val beforeInArea = filterStopsInArea(beforeStops, scrollBounds)
+
+        // Check for any newly appeared item inside the scrollable area (or whole screen if empty)
+        val pool = afterInArea.ifEmpty { afterStops }
+        if (pool.any { stopIdentityKey(it) !in beforeKeys }) {
+            return true
+        }
+        // Check if visible item count changed in the scrollable area
+        if (afterInArea.size != beforeInArea.size && afterInArea.isNotEmpty() && beforeInArea.isNotEmpty()) {
+            return true
+        }
+        // Check vertical position shift of shared items (handles identical/long WebView blocks)
+        val shifts = pool.mapNotNull { stop ->
+            val oldTop = beforePositions[stopIdentityKey(stop)] ?: return@mapNotNull null
+            stop.bounds.top - oldTop
+        }
+        val meaningfulShift = if (forward) {
+            shifts.any { it <= -28 }
+        } else {
+            shifts.any { it >= 28 }
+        }
+        if (meaningfulShift) return true
+        // Last fallback: any stop's bounds shifted significantly in either direction
+        return pool.size == beforeInArea.size &&
+            pool.zip(beforeInArea).any { (a, b) -> abs(a.bounds.top - b.bounds.top) >= 32 }
+    }
+
+    private fun findBestFocusAfterScroll(
+        stops: List<FocusNodeTree.FocusStop>,
+        allStops: List<FocusNodeTree.FocusStop>,
+        beforeKeys: Set<String>,
+        beforePositions: Map<String, Int>,
+        scrollBounds: Rect,
+        forward: Boolean,
+        preferLastNew: Boolean
+    ): FocusNodeTree.FocusStop? {
+        if (stops.isEmpty()) return null
+        val inArea = filterStopsInArea(stops, scrollBounds).ifEmpty { stops }
+        val newItems = inArea.filter { stopIdentityKey(it) !in beforeKeys }
+        if (newItems.isNotEmpty()) {
+            return if (preferLastNew) newItems.last() else newItems.first()
+        }
+        // No strictly new label appeared (e.g. shifted viewport or repeating items):
+        val shifted = inArea.filter { stop ->
+            val oldTop = beforePositions[stopIdentityKey(stop)]
+            oldTop == null || (if (forward) stop.bounds.top < oldTop - 24 else stop.bounds.top > oldTop + 24)
+        }
+        if (shifted.isNotEmpty()) {
+            return if (preferLastNew) shifted.last() else shifted.first()
+        }
+        // If we scrolled in a filtered mode and nothing new matched that filter, return null
+        if (stops.size != allStops.size) return null
+        return if (forward) inArea.firstOrNull() else inArea.firstOrNull()
+    }
+
+    private fun filterStopsInArea(
+        stops: List<FocusNodeTree.FocusStop>,
+        area: Rect
+    ): List<FocusNodeTree.FocusStop> {
+        if (area.isEmpty) return stops
+        val pad = 40
+        val padded = Rect(area.left - pad, area.top - pad, area.right + pad, area.bottom + pad)
+        return stops.filter { stop ->
+            padded.contains(stop.bounds.centerX(), stop.bounds.centerY()) || Rect.intersects(padded, stop.bounds)
+        }
     }
 
     fun readFromTop() {
