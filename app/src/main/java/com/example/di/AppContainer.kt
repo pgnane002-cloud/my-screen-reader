@@ -24,6 +24,9 @@ import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
 import com.example.data.model.VoiceCommandBinding
+import com.example.grantha.GranthaPlayerController
+import com.example.grantha.GranthaRemoteApi
+import com.example.grantha.GranthaRepository
 import com.example.service.ScreenReaderAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +56,12 @@ class AppContainer(context: Context) {
     val gestureRecognitionEngine = GestureRecognitionEngine()
     val automationRecorder = AutomationRecorder()
     val appUpdater = AppUpdater(appContext, ttsManager)
+    val granthaRepository = GranthaRepository(appContext)
+    val granthaRemoteApi = GranthaRemoteApi(appContext)
+    val granthaPlayerController = GranthaPlayerController(ttsManager, earconSoundEngine)
+
+    @Volatile
+    var poojaVolumeKeyHandler: (() -> Unit)? = null
 
     private val _currentSpeechSettings = MutableStateFlow(SpeechSettings())
     val currentSpeechSettings: StateFlow<SpeechSettings> = _currentSpeechSettings.asStateFlow()
@@ -74,6 +83,10 @@ class AppContainer(context: Context) {
 
     private val _windowBrightness = MutableStateFlow(0.8f)
     val windowBrightness: StateFlow<Float> = _windowBrightness.asStateFlow()
+
+    fun setWindowBrightness(value: Float) {
+        _windowBrightness.value = value.coerceIn(0.03f, 1.0f)
+    }
 
     private val _isGestureTestMode = MutableStateFlow(false)
     val isGestureTestMode: StateFlow<Boolean> = _isGestureTestMode.asStateFlow()

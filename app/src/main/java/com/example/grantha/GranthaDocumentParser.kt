@@ -1,0 +1,588 @@
+package com.example.grantha
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.data.model.GranthaBookContent
+import com.example.data.model.GranthaBookMeta
+import com.example.data.model.GranthaCategory
+import com.example.data.model.GranthaChapter
+import com.example.data.model.GranthaLanguage
+import com.example.data.model.GranthaShloka
+import com.example.data.model.GranthaSource
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.charset.Charset
+import java.util.UUID
+import java.util.zip.InflaterInputStream
+import java.util.zip.ZipInputStream
+
+/**
+ * Cleans real downloaded HTML/Wikisource/TXT/PDF/DOCX files and splits them into
+ * chapters (sarga/mayukha/prakarana/adhyaya) and shlokas/namams.
+ * NEVER invents shlokas or meanings — meaning is attached ONLY if present in the source file.
+ */
+object GranthaDocumentParser {
+
+    data class ParseOutcome(
+        val chapters: List<GranthaChapter>,
+        val shlokas: List<GranthaShloka>,
+        val detectedLanguage: GranthaLanguage,
+        val hasMeaning: Boolean,
+        val warning: String = ""
+    )
+
+    fun parseHtmlToCleanText(rawHtml: String): String {
+        var text = rawHtml
+            // Remove non-content blocks, navigation, edit links, ads, TOC
+            .replace(Regex("(?is)<(script|style|noscript|iframe|svg|nav|footer|header|form|button)[^>]*>.*?</\\1>"), "\n")
+            .replace(Regex("(?is)<div[^>]*class=\"[^\"]*(mw-editsection|toc|navbox|metadata|catlinks|printfooter|noprint|infobox|sidebar|reflist|references|advertisement|ad-)[^\"]*\"[^>]*>.*?</div>"), "\n")
+            .replace(Regex("(?is)<span[^>]*class=\"[^\"]*(mw-editsection|reference|sup)[^\"]*\"[^>]*>.*?</span>"), "")
+            .replace(Regex("(?is)<table[^>]*class=\"[^\"]*(navbox|metadata|infobox|toc|ambox)[^\"]*\"[^>]*>.*?</table>"), "\n")
+            // Preserve structural line breaks
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</(p|div|li|tr|h1|h2|h3|h4|h5|h6|blockquote|pre|dd|dt)>"), "\n")
+            .replace(Regex("(?i)<h[1-6][^>]*>"), "\n## ")
+            // Strip remaining HTML tags
+            .replace(Regex("<[^>]+>"), " ")
+
+        text = decodeHtmlEntities(text)
+        return normalizeWhitespace(text)
+    }
+
+    fun parsePlainText(rawText: String): String {
+        var cleaned = rawText
+            // Strip common MediaWiki template/link leftovers if raw wikitext ever arrives
+            .replace(Regex("(?s)\\{\\{.*?}}"), "")
+            .replace(Regex("\\[\\[Category:[^]]*]]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\[\\[[^]|]*\\|([^]]*)]]"), "$1")
+            .replace(Regex("\\[\\[([^]]*)]]"), "$1")
+            .replace(Regex("={2,}\\s*([^=]+?)\\s*={2,}"), "\n## $1\n")
+            .replace(Regex("\\[edit]", RegexOption.IGNORE_CASE), "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        cleaned = decodeHtmlEntities(cleaned)
+        return normalizeWhitespace(cleaned)
+    }
+
+    fun parseIntoGrantha(
+        cleanText: String,
+        fallbackTitle: String
+    ): ParseOutcome {
+        val rawLines = cleanText.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !isBoilerplateNoiseLine(it) }
+
+        if (rawLines.isEmpty()) {
+            return ParseOutcome(
+                chapters = emptyList(),
+                shlokas = emptyList(),
+                detectedLanguage = GranthaLanguage.UNKNOWN,
+                hasMeaning = false,
+                warning = "No readable text found in this document."
+            )
+        }
+
+        val chapters = mutableListOf<GranthaChapter>()
+        val shlokas = mutableListOf<GranthaShloka>()
+
+        var currentChapterTitle = fallbackTitle.ifBlank { "Main Text" }
+        var currentChapterIndex = 0
+        var chapterStartShlokaIdx = 0
+
+        val isNamavaliBook = rawLines.count { isNamamLine(it) } >= 5
+
+        val currentVerseLines = mutableListOf<String>()
+        val currentMeaningLines = mutableListOf<String>()
+        var readingMeaning = false
+        var anyMeaningFound = false
+
+        fun flushShloka() {
+            val verseBody = currentVerseLines.joinToString("\n").trim()
+            if (verseBody.isBlank()) {
+                currentVerseLines.clear()
+                currentMeaningLines.clear()
+                readingMeaning = false
+                return
+            }
+            val meaningBody = currentMeaningLines.joinToString("\n").trim()
+            if (meaningBody.isNotBlank()) anyMeaningFound = true
+            val number = shlokas.size + 1
+            val labelPrefix = if (isNamavaliBook && isNamamLine(verseBody)) "Namam" else "Shloka"
+            val padas = extractPadas(verseBody)
+
+            shlokas.add(
+                GranthaShloka(
+                    number = number,
+                    label = "$labelPrefix $number",
+                    chapterIndex = currentChapterIndex,
+                    chapterTitle = currentChapterTitle,
+                    text = verseBody,
+                    padas = padas,
+                    meaning = meaningBody
+                )
+            )
+            currentVerseLines.clear()
+            currentMeaningLines.clear()
+            readingMeaning = false
+        }
+
+        fun startChapter(newTitle: String) {
+            flushShloka()
+            if (shlokas.size > chapterStartShlokaIdx) {
+                chapters.add(
+                    GranthaChapter(
+                        index = currentChapterIndex,
+                        title = currentChapterTitle,
+                        startShlokaIndex = chapterStartShlokaIdx,
+                        shlokaCount = shlokas.size - chapterStartShlokaIdx
+                    )
+                )
+                currentChapterIndex++
+                chapterStartShlokaIdx = shlokas.size
+            }
+            currentChapterTitle = newTitle.removePrefix("##").trim().ifBlank { currentChapterTitle }
+        }
+
+        for (line in rawLines) {
+            val strippedHeading = line.removePrefix("##").trim()
+            if (isChapterHeading(line, strippedHeading)) {
+                startChapter(strippedHeading)
+                continue
+            }
+
+            if (isMeaningMarkerLine(line)) {
+                readingMeaning = true
+                val cleanedMeaning = stripMeaningPrefix(line)
+                if (cleanedMeaning.isNotBlank()) {
+                    currentMeaningLines.add(cleanedMeaning)
+                }
+                continue
+            }
+
+            if (isNamavaliBook && isNamamLine(line)) {
+                flushShloka()
+                currentVerseLines.add(line)
+                flushShloka()
+                continue
+            }
+
+            if (readingMeaning) {
+                // If a brand new numbered shloka appears, start a new shloka
+                if (startsNewNumberedShloka(line) && currentVerseLines.isNotEmpty()) {
+                    flushShloka()
+                    currentVerseLines.add(line)
+                    if (endsShloka(line)) flushShloka()
+                } else {
+                    currentMeaningLines.add(line)
+                    if (currentMeaningLines.size >= 8) {
+                        flushShloka()
+                    }
+                }
+                continue
+            }
+
+            // Detect inline meaning after verse end if line has clear delimiter
+            if (startsNewNumberedShloka(line) && currentVerseLines.isNotEmpty()) {
+                flushShloka()
+            }
+
+            currentVerseLines.add(line)
+
+            if (endsShloka(line) || currentVerseLines.size >= 4) {
+                // Keep short 2-line shlokas together unless explicitly ended with double danda / verse number
+                if (endsShloka(line) || currentVerseLines.size >= 5) {
+                    flushShloka()
+                }
+            }
+        }
+        flushShloka()
+
+        if (shlokas.size > chapterStartShlokaIdx) {
+            chapters.add(
+                GranthaChapter(
+                    index = currentChapterIndex,
+                    title = currentChapterTitle,
+                    startShlokaIndex = chapterStartShlokaIdx,
+                    shlokaCount = shlokas.size - chapterStartShlokaIdx
+                )
+            )
+        }
+
+        val sample = shlokas.take(15).joinToString(" ") { it.text + " " + it.meaning }
+        val hasTe = GranthaTransliterator.containsTelugu(sample)
+        val hasDeva = GranthaTransliterator.containsDevanagari(sample)
+        val detectedLang = when {
+            hasTe && hasDeva -> GranthaLanguage.BILINGUAL
+            hasTe -> GranthaLanguage.TELUGU
+            hasDeva -> GranthaLanguage.SANSKRIT
+            else -> GranthaLanguage.SANSKRIT
+        }
+
+        return ParseOutcome(
+            chapters = chapters,
+            shlokas = shlokas,
+            detectedLanguage = detectedLang,
+            hasMeaning = anyMeaningFound
+        )
+    }
+
+    /**
+     * Imports user's own TXT, HTML/HTM, DOCX, or PDF file via Android Storage Access Framework (zero storage permissions).
+     */
+    fun importLocalFile(context: Context, uri: Uri): Result<GranthaBookContent> = runCatching {
+        val resolver = context.contentResolver
+        val displayName = queryDisplayName(context, uri) ?: "Imported Grantha"
+        val lowerName = displayName.lowercase()
+        val mime = resolver.getType(uri)?.lowercase().orEmpty()
+        val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Could not open the selected file.")
+
+        if (rawBytes.isEmpty()) {
+            error("The selected file is empty.")
+        }
+
+        val formatLabel: String
+        val cleanText: String
+        var extraWarning = ""
+
+        when {
+            lowerName.endsWith(".html") || lowerName.endsWith(".htm") || mime.contains("html") -> {
+                formatLabel = "HTML"
+                val html = decodeBytesSmart(rawBytes)
+                cleanText = parseHtmlToCleanText(html)
+            }
+            lowerName.endsWith(".docx") || mime.contains("wordprocessingml") -> {
+                formatLabel = "DOCX"
+                cleanText = extractTextFromDocx(ByteArrayInputStream(rawBytes))
+            }
+            lowerName.endsWith(".pdf") || mime.contains("pdf") -> {
+                formatLabel = "PDF"
+                val extracted = extractTextFromPdfBestEffort(rawBytes)
+                if (extracted.isBlank()) {
+                    error("This PDF appears to be scanned images instead of selectable text. Please import a text PDF, TXT, HTML, or DOCX file, or download a text edition from Grantha Library.")
+                }
+                cleanText = parsePlainText(extracted)
+                extraWarning = "PDF text was extracted directly. Double-check complex Sanskrit conjuncts if needed."
+            }
+            else -> {
+                formatLabel = "TXT"
+                cleanText = parsePlainText(decodeBytesSmart(rawBytes))
+            }
+        }
+
+        val baseTitle = displayName
+            .substringBeforeLast('.')
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+            .ifBlank { "Imported Grantha" }
+
+        val parsed = parseIntoGrantha(cleanText, baseTitle)
+        if (parsed.shlokas.isEmpty()) {
+            error(parsed.warning.ifBlank { "Could not find readable verses or paragraphs in this file." })
+        }
+
+        val category = inferCategory(baseTitle, cleanText.take(600))
+        val meta = GranthaBookMeta(
+            id = "local_${UUID.randomUUID().toString().take(10)}",
+            title = baseTitle,
+            author = "Imported by user",
+            sourceId = GranthaSource.LOCAL_IMPORT.id,
+            sourceUrl = displayName,
+            languageId = parsed.detectedLanguage.id,
+            hasMeaning = parsed.hasMeaning,
+            isCommentary = baseTitle.lowercase().let { it.contains("vyakhya") || it.contains("bhashya") || it.contains("tika") },
+            categoryId = category.id,
+            totalShlokas = parsed.shlokas.size,
+            totalChapters = parsed.chapters.size,
+            fileFormat = formatLabel
+        )
+        GranthaBookContent(
+            meta = meta,
+            chapters = parsed.chapters,
+            shlokas = parsed.shlokas
+        ).also {
+            if (extraWarning.isNotBlank()) Unit
+        }
+    }
+
+    fun extractTextFromDocx(input: InputStream): String {
+        val sb = StringBuilder()
+        ZipInputStream(input).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (entry.name.equals("word/document.xml", ignoreCase = true)) {
+                    val xmlBytes = zip.readBytes()
+                    val parser = XmlPullParserFactory.newInstance().newPullParser()
+                    parser.setInput(ByteArrayInputStream(xmlBytes), "UTF-8")
+                    var inTextTag = false
+                    var event = parser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        when (event) {
+                            XmlPullParser.START_TAG -> {
+                                val name = parser.name?.substringAfter(':') ?: ""
+                                if (name == "t") inTextTag = true
+                                else if (name == "br") sb.append('\n')
+                            }
+                            XmlPullParser.TEXT -> {
+                                if (inTextTag) sb.append(parser.text)
+                            }
+                            XmlPullParser.END_TAG -> {
+                                val name = parser.name?.substringAfter(':') ?: ""
+                                if (name == "t") inTextTag = false
+                                else if (name == "p") sb.append('\n')
+                            }
+                        }
+                        event = parser.next()
+                    }
+                    break
+                }
+                entry = zip.nextEntry
+            }
+        }
+        return normalizeWhitespace(sb.toString())
+    }
+
+    /**
+     * Pure-Kotlin best-effort PDF text extractor (supports uncompressed & FlateDecode text streams).
+     * Returns empty string for scanned/image-only PDFs so the app reports honestly instead of guessing.
+     */
+    fun extractTextFromPdfBestEffort(pdfBytes: ByteArray): String {
+        val rawLatin1 = String(pdfBytes, Charsets.ISO_8859_1)
+        val out = StringBuilder()
+        val streamStartMarker = "stream"
+        val streamEndMarker = "endstream"
+
+        var cursor = 0
+        var chunksScanned = 0
+        while (cursor < rawLatin1.length && chunksScanned < 220) {
+            val sIdx = rawLatin1.indexOf(streamStartMarker, cursor)
+            if (sIdx < 0) break
+            val eIdx = rawLatin1.indexOf(streamEndMarker, sIdx + 6)
+            if (eIdx < 0) break
+
+            var dataStart = sIdx + 6
+            if (dataStart < pdfBytes.size && pdfBytes[dataStart] == '\r'.code.toByte()) dataStart++
+            if (dataStart < pdfBytes.size && pdfBytes[dataStart] == '\n'.code.toByte()) dataStart++
+            val dataEnd = eIdx.coerceAtLeast(dataStart)
+
+            val dictHeaderStart = (sIdx - 280).coerceAtLeast(0)
+            val dictHeader = rawLatin1.substring(dictHeaderStart, sIdx)
+            val rawSlice = pdfBytes.copyOfRange(dataStart, dataEnd)
+
+            val decodedBytes = if (dictHeader.contains("FlateDecode", ignoreCase = true)) {
+                runCatching {
+                    InflaterInputStream(ByteArrayInputStream(rawSlice)).use { inf ->
+                        val baos = ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var n: Int
+                        var total = 0
+                        while (inf.read(buf).also { n = it } != -1 && total < 2_000_000) {
+                            baos.write(buf, 0, n)
+                            total += n
+                        }
+                        baos.toByteArray()
+                    }
+                }.getOrNull()
+            } else {
+                rawSlice
+            }
+
+            if (decodedBytes != null) {
+                val streamText = String(decodedBytes, Charsets.ISO_8859_1)
+                if (streamText.contains("BT") && (streamText.contains("Tj") || streamText.contains("TJ"))) {
+                    extractTextOperators(streamText, out)
+                }
+            }
+            cursor = eIdx + 9
+            chunksScanned++
+        }
+
+        val result = out.toString()
+            .replace(Regex("[^\\p{L}\\p{N}\\p{M}\\p{P}\\s]"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        // Reject tiny/garbage output characteristic of image-only or custom-CID PDFs
+        val readableLetters = result.count { it.isLetter() }
+        return if (readableLetters >= 40) result else ""
+    }
+
+    private fun extractTextOperators(stream: String, out: StringBuilder) {
+        val parenRegex = Regex("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)")
+        var idx = 0
+        while (idx < stream.length) {
+            val bt = stream.indexOf("BT", idx)
+            if (bt < 0) break
+            val et = stream.indexOf("ET", bt + 2)
+            if (et < 0) break
+            val block = stream.substring(bt + 2, et)
+            parenRegex.findAll(block).forEach { m ->
+                val raw = m.groupValues[1]
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\n")
+                    .replace("\\t", " ")
+                    .replace("\\(", "(")
+                    .replace("\\)", ")")
+                    .replace("\\\\", "\\")
+                if (raw.isNotBlank()) {
+                    out.append(raw)
+                }
+            }
+            out.append('\n')
+            idx = et + 2
+        }
+    }
+
+    private fun decodeBytesSmart(bytes: ByteArray): String {
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charset.forName("UTF-16LE"))
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charset.forName("UTF-16BE"))
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    fun inferCategory(title: String, sample: String): GranthaCategory {
+        val hay = "$title $sample".lowercase()
+        return when {
+            hay.contains("sahasranam") || hay.contains("సహస్రనామ") || hay.contains("सहस्रनाम") -> GranthaCategory.SAHASRANAMAM
+            hay.contains("ashtottar") || hay.contains("astottar") || hay.contains("అష్టోత్తర") || hay.contains("अष्टोत्तर") -> GranthaCategory.ASHTOTTARAM
+            hay.contains("stotr") || hay.contains("స్తోత్ర") || hay.contains("स्तोत्र") -> GranthaCategory.STOTRAM
+            hay.contains("chandralok") || hay.contains("alankar") || hay.contains("kavyaprakash") || hay.contains("అలంకార") || hay.contains("अलंकार") -> GranthaCategory.ALANKARA
+            hay.contains("vyakaran") || hay.contains("ashtadhyay") || hay.contains("panini") || hay.contains("వ్యాకరణ") || hay.contains("व्याकरण") -> GranthaCategory.VYAKARANA
+            hay.contains("gita") || hay.contains("upanishad") || hay.contains("vedanta") || hay.contains("गीता") || hay.contains("గీత") -> GranthaCategory.GITA_TATTVA
+            hay.contains("ramayan") || hay.contains("mahabharat") || hay.contains("రామాయణ") || hay.contains("रामायण") -> GranthaCategory.ITIHASA
+            hay.contains("arthashastr") || hay.contains("arthasastr") || hay.contains("kautilya") || hay.contains("అర్థశాస్త్ర") || hay.contains("अर्थशास्त्र") -> GranthaCategory.ARTHA_SHASTRA
+            hay.contains("kavya") || hay.contains("raghuvamsh") || hay.contains("meghadut") || hay.contains("काव्य") || hay.contains("కావ్య") -> GranthaCategory.KAVYA
+            else -> GranthaCategory.OTHER_SHASTRA
+        }
+    }
+
+    private fun extractPadas(verse: String): List<String> {
+        val byLines = verse.lines()
+            .flatMap { line ->
+                if (line.contains('।') || line.contains('|')) {
+                    line.split(Regex("[।|]+"))
+                } else {
+                    listOf(line)
+                }
+            }
+            .map { it.trim().trim('॥', '।', '|', ' ', '-') }
+            .filter { it.isNotBlank() && !it.all { c -> c.isDigit() || c.code in 0x0966..0x096F || c.code in 0x0C66..0x0C6F } }
+        if (byLines.size >= 2) return byLines
+        // Fallback: split single long verse line cleanly in two halves by word boundary for slow study
+        val words = verse.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return if (words.size >= 4) {
+            words.chunked((words.size + 1) / 2).map { it.joinToString(" ") }
+        } else {
+            listOf(verse)
+        }
+    }
+
+    private fun isChapterHeading(rawLine: String, clean: String): Boolean {
+        if (rawLine.startsWith("##") && clean.length in 2..90) return true
+        if (clean.length > 80) return false
+        val lower = clean.lowercase()
+        val keywords = listOf(
+            "chapter ", "sarga ", "mayukha ", "mayūkha", "prakarana", "prakaraṇa",
+            "adhyaya", "adhyāya", "kanda", "skandha", "ullasa", "pariccheda",
+            "అధ్యాయం", "సర్గ", "మయూఖ", "ప్రకరణం", "కాండ", "స్కంధ",
+            "अध्याय", "सर्ग", "मयूख", "प्रकरण", "उल्लास", "परिच्छेद", "काण्ड", "स्कन्ध"
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
+    private fun isMeaningMarkerLine(line: String): Boolean {
+        val lower = line.lowercase()
+        val markers = listOf(
+            "meaning:", "translation:", "english meaning:", "telugu meaning:",
+            "bhavam:", "ardham:", "artha:", "tatparyam:", "commentary:",
+            "భావం:", "అర్థం:", "తాత్పర్యం:", "తెలుగు అర్థం:", "వ్యాఖ్య:", "టీక:",
+            "भावार्थ:", "अर्थ:", "टीका:", "व्याख्या:"
+        )
+        return markers.any { lower.startsWith(it) }
+    }
+
+    private fun stripMeaningPrefix(line: String): String {
+        return line.substringAfter(':', line).trim()
+    }
+
+    private fun isNamamLine(line: String): Boolean {
+        val lower = line.lowercase()
+        return (lower.startsWith("ॐ") || lower.startsWith("ఓం") || lower.startsWith("om ")) &&
+            (lower.contains("नमः") || lower.contains("నమః") || lower.contains("namah") || lower.contains("namaḥ"))
+    }
+
+    private fun startsNewNumberedShloka(line: String): Boolean {
+        return Regex("^([0-9०-९౦-౯]{1,4})[.)\\s]+\\S").containsMatchIn(line)
+    }
+
+    private fun endsShloka(line: String): Boolean {
+        return line.contains("॥") ||
+            line.contains("||") ||
+            Regex("॥\\s*[0-9०-९౦-౯]+\\s*॥").containsMatchIn(line)
+    }
+
+    private fun isBoilerplateNoiseLine(line: String): Boolean {
+        val lower = line.lowercase()
+        if (line.length <= 1) return true
+        return lower.startsWith("retrieved from ") ||
+            lower.startsWith("jump to navigation") ||
+            lower.startsWith("jump to search") ||
+            lower.startsWith("from wikisource") ||
+            lower.contains("creative commons attribution") ||
+            lower == "contents" ||
+            lower == "edit" ||
+            lower == "table of contents" ||
+            lower.startsWith("encoded by ") ||
+            lower.startsWith("proofread by ")
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        var s = input
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&mdash;", "—")
+            .replace("&ndash;", "–")
+        s = Regex("&#x([0-9a-fA-F]+);").replace(s) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16) ?: return@replace m.value
+            if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else ""
+        }
+        s = Regex("&#([0-9]+);").replace(s) { m ->
+            val cp = m.groupValues[1].toIntOrNull(10) ?: return@replace m.value
+            if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else ""
+        }
+        return s
+    }
+
+    private fun normalizeWhitespace(input: String): String {
+        return input
+            .replace("||", "॥")
+            .replace("\t", " ")
+            .lines()
+            .map { it.replace(Regex(" {2,}"), " ").trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
+}

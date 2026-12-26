@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -53,5 +54,15 @@ class MainActivity : ComponentActivity() {
         if (!viewModel.isServiceRunning.value) {
             app?.container?.sensorGestureDetector?.stop()
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val app = application as? MyScreenReaderApp
+        val handler = app?.container?.poojaVolumeKeyHandler
+        if (handler != null && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            handler()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }

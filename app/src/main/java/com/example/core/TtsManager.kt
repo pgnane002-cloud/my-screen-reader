@@ -30,6 +30,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private var isReady = false
     private var currentSettings = SpeechSettings()
     private var activeEnginePackage: String = ""
+    private val utteranceCallbacks = mutableMapOf<String, () -> Unit>()
 
     private val _lastSpokenText = MutableStateFlow("Ready to speak")
     val lastSpokenText: StateFlow<String> = _lastSpokenText.asStateFlow()
@@ -87,15 +88,18 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
                 override fun onDone(utteranceId: String?) {
                     _isSpeaking.value = false
+                    dispatchUtteranceDone(utteranceId)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     _isSpeaking.value = false
+                    dispatchUtteranceDone(utteranceId)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     _isSpeaking.value = false
+                    dispatchUtteranceDone(utteranceId)
                 }
             })
             refreshEnginesAndVoices()
@@ -257,12 +261,91 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speakNow(cleaned: String, flushQueue: Boolean) {
+    private fun speakNow(cleaned: String, flushQueue: Boolean, onDone: (() -> Unit)? = null) {
         val engine = tts
-        if (engine == null || !isReady) return
+        if (engine == null || !isReady) {
+            onDone?.invoke()
+            return
+        }
         val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         val params = Bundle()
-        engine.speak(cleaned, queueMode, params, UUID.randomUUID().toString())
+        val id = UUID.randomUUID().toString()
+        if (onDone != null) {
+            synchronized(utteranceCallbacks) {
+                utteranceCallbacks[id] = onDone
+            }
+        }
+        engine.speak(cleaned, queueMode, params, id)
+    }
+
+    private fun dispatchUtteranceDone(utteranceId: String?) {
+        utteranceId ?: return
+        val cb = synchronized(utteranceCallbacks) {
+            utteranceCallbacks.remove(utteranceId)
+        } ?: return
+        scope.launch { cb() }
+    }
+
+    /**
+     * Speaks a Grantha shloka or pada using an isolated speech rate and preferred language/voice
+     * without changing the screen reader's global settings.
+     */
+    fun speakForBook(
+        text: String,
+        rate: Float,
+        preferredLocaleTag: String,
+        preferredVoiceName: String = "",
+        flushQueue: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) {
+            onDone?.invoke()
+            return
+        }
+        val engine = tts
+        if (engine == null || !isReady) {
+            onDone?.invoke()
+            return
+        }
+        _lastSpokenText.value = cleaned
+        val clampedRate = rate.coerceIn(0.35f, 2.2f)
+        engine.setSpeechRate(clampedRate)
+
+        var voiceApplied = false
+        if (preferredVoiceName.isNotBlank()) {
+            val match = runCatching {
+                engine.voices?.firstOrNull { it.name == preferredVoiceName }
+            }.getOrNull()
+            if (match != null) {
+                voiceApplied = runCatching { engine.voice = match }.isSuccess
+            }
+        }
+        if (!voiceApplied && preferredLocaleTag.isNotBlank()) {
+            val locale = Locale.forLanguageTag(preferredLocaleTag)
+            val avail = runCatching { engine.isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+            if (avail >= TextToSpeech.LANG_AVAILABLE) {
+                runCatching { engine.setLanguage(locale) }
+            } else if (preferredLocaleTag.startsWith("sa", ignoreCase = true)) {
+                // Fallback order for Sanskrit: Hindi voice (best Devanagari pronunciation) -> Telugu -> default
+                val hiAvail = runCatching { engine.isLanguageAvailable(Locale("hi", "IN")) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                val teAvail = runCatching { engine.isLanguageAvailable(Locale("te", "IN")) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                when {
+                    hiAvail >= TextToSpeech.LANG_AVAILABLE -> runCatching { engine.setLanguage(Locale("hi", "IN")) }
+                    teAvail >= TextToSpeech.LANG_AVAILABLE -> runCatching { engine.setLanguage(Locale("te", "IN")) }
+                }
+            } else if (preferredLocaleTag.startsWith("te", ignoreCase = true)) {
+                val teAvail = runCatching { engine.isLanguageAvailable(Locale("te", "IN")) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                if (teAvail >= TextToSpeech.LANG_AVAILABLE) {
+                    runCatching { engine.setLanguage(Locale("te", "IN")) }
+                }
+            }
+        }
+        speakNow(cleaned, flushQueue = flushQueue, onDone = onDone)
+    }
+
+    fun restoreGlobalSpeechSettings() {
+        applySettingsInternal(currentSettings)
     }
 
     /**
@@ -341,11 +424,17 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     }
 
     fun stop() {
+        synchronized(utteranceCallbacks) {
+            utteranceCallbacks.clear()
+        }
         tts?.stop()
         _isSpeaking.value = false
     }
 
     fun shutdown() {
+        synchronized(utteranceCallbacks) {
+            utteranceCallbacks.clear()
+        }
         tts?.stop()
         tts?.shutdown()
         tts = null

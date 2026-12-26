@@ -11,11 +11,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
@@ -43,12 +45,17 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.GranthaViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
 import com.example.ui.screens.FocusDetailScreen
 import com.example.ui.screens.GestureTestScreen
 import com.example.ui.screens.GesturesScreen
+import com.example.ui.screens.GranthaLibraryScreen
+import com.example.ui.screens.GranthaPreviewScreen
+import com.example.ui.screens.GranthaReaderScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.ScreenOverviewScreen
@@ -58,6 +65,7 @@ import com.example.ui.screens.VoiceEngineScreen
 
 object Routes {
     const val HOME = "home"
+    const val LIBRARY = "library"
     const val GESTURES = "gestures"
     const val AUTOMATIONS = "automations"
     const val CAMERA = "camera"
@@ -68,6 +76,8 @@ object Routes {
     const val VOICE_ENGINE = "voice_engine"
     const val SCREEN_OVERVIEW = "screen_overview"
     const val GESTURE_TEST = "gesture_test"
+    const val GRANTHA_PREVIEW = "grantha_preview"
+    const val GRANTHA_READER = "grantha_reader"
 }
 
 private val secondaryRoutes = setOf(
@@ -76,7 +86,9 @@ private val secondaryRoutes = setOf(
     Routes.FOCUS_DETAIL,
     Routes.VOICE_ENGINE,
     Routes.SCREEN_OVERVIEW,
-    Routes.GESTURE_TEST
+    Routes.GESTURE_TEST,
+    Routes.GRANTHA_PREVIEW,
+    Routes.GRANTHA_READER
 )
 
 private data class NavTab(
@@ -89,6 +101,7 @@ private data class NavTab(
 
 private val primaryTabs = listOf(
     NavTab(Routes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    NavTab(Routes.LIBRARY, "Granthalu", Icons.Rounded.MenuBook, Icons.Outlined.MenuBook, "nav_library"),
     NavTab(Routes.GESTURES, "Gestures", Icons.Rounded.TouchApp, Icons.Outlined.TouchApp, "nav_gestures"),
     NavTab(Routes.AUTOMATIONS, "Routines", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_routines"),
     NavTab(Routes.CAMERA, "Explore", Icons.Rounded.CameraAlt, Icons.Outlined.CameraAlt, "nav_explore"),
@@ -98,12 +111,19 @@ private val primaryTabs = listOf(
 @Composable
 fun AppNavigation(viewModel: MainViewModel) {
     val navController = rememberNavController()
+    val granthaViewModel: GranthaViewModel = viewModel()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
         viewModel.feedbackMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        granthaViewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -158,7 +178,14 @@ fun AppNavigation(viewModel: MainViewModel) {
                                         contentDescription = tab.label
                                     )
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -212,6 +239,36 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     },
                                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
                                     onOpenGestures = { navigateTab(Routes.GESTURES) }
+                                )
+                            }
+                        }
+                        composable(Routes.LIBRARY) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                GranthaLibraryScreen(
+                                    granthaViewModel = granthaViewModel,
+                                    onOpenPreview = { navController.navigate(Routes.GRANTHA_PREVIEW) },
+                                    onOpenReader = { navController.navigate(Routes.GRANTHA_READER) }
+                                )
+                            }
+                        }
+                        composable(Routes.GRANTHA_PREVIEW) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                GranthaPreviewScreen(
+                                    granthaViewModel = granthaViewModel,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenReader = {
+                                        navController.navigate(Routes.GRANTHA_READER) {
+                                            popUpTo(Routes.LIBRARY) { inclusive = false }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        composable(Routes.GRANTHA_READER) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                GranthaReaderScreen(
+                                    granthaViewModel = granthaViewModel,
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
                         }
