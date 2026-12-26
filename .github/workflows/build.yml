@@ -30,16 +30,41 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Restore committed fixed debug keystore
+      - name: Restore or create permanent debug keystore
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -f "debug.keystore.base64" ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
             echo "Restored fixed signing keystore from committed debug.keystore.base64."
           elif [ -f "debug.keystore" ]; then
             echo "Using committed debug.keystore from repository root."
+          elif gh release download keystore-storage --repo "${{ github.repository }}" --pattern "debug.keystore" --output debug.keystore 2>/dev/null; then
+            echo "Downloaded permanent debug.keystore from GitHub Release tag keystore-storage."
           else
-            echo "::error::Neither debug.keystore.base64 nor debug.keystore was found in the repository root! Refusing to generate a random keystore so app signature stays permanent."
-            exit 1
+            echo "No saved keystore found yet. Generating ONE permanent debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            if [ "${{ github.event_name }}" != "pull_request" ]; then
+              if gh release view keystore-storage --repo "${{ github.repository }}" >/dev/null 2>&1; then
+                gh release upload keystore-storage debug.keystore --repo "${{ github.repository }}" --clobber
+              else
+                gh release create keystore-storage debug.keystore \
+                  --repo "${{ github.repository }}" \
+                  --title "Permanent Debug Keystore (do not delete)" \
+                  --notes "Stores the single permanent debug signing keystore reused automatically by every GitHub Actions build so app updates install cleanly without uninstalling." \
+                  --prerelease \
+                  --latest=false
+              fi
+              echo "Saved permanent debug.keystore to pre-release tag keystore-storage for all future builds."
+            fi
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:"
 

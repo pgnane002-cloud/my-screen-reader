@@ -63,10 +63,10 @@ MyScreenReader/
 1. Export or unzip this project folder on your computer (or push directly using Git / AI Studio GitHub button).
 2. On your GitHub repository page, click **uploading an existing file**, drag all files and folders (make sure `.github/workflows/build.yml` is included), and click **Commit changes**.
 
-### 3. Permanent Fixed Signing Key (No Secret Needed)
-This project uses one permanent debug signing key already committed in the repository root as `debug.keystore.base64` (no GitHub secret required). Every GitHub Actions build automatically restores `debug.keystore` from `debug.keystore.base64`, so every future APK shares the exact same signature and installs cleanly over the previous version.
+### 3. Permanent Fixed Signing Key (Automatic — No Secret or Upload Needed)
+No GitHub secret, file upload, or base64 copying is required. On the first build, `.github/workflows/build.yml` checks for `debug.keystore.base64` / `debug.keystore`, or downloads the saved key from the pre-release tag **`keystore-storage`**. If none exists yet, GitHub Actions generates **one** permanent `debug.keystore`, saves it to `keystore-storage` (marked pre-release so the in-app updater ignores it), and reuses that exact same key for every future build.
 
-> **One-time note:** If your phone currently has an older build installed that was signed with a temporary random key, uninstall that old copy **once** before installing `v5`. After that, all future updates will install directly without uninstalling.
+> **One-time note:** If your phone currently has an older build signed with a different temporary key, uninstall that old copy **once** before installing the new APK. After that, all future updates will install directly without uninstalling. Do not delete the `keystore-storage` pre-release tag on GitHub.
 
 ### 4. Automatic Release & First Install
 1. Open your repository on GitHub and click **Actions** → **Build & Release Android APK**.
