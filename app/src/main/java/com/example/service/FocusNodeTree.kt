@@ -56,7 +56,13 @@ object FocusNodeTree {
         if (root == null) return emptyList()
         val detailLevel = FocusDetailLevel.fromId(settings.detailLevelId)
         val rawCandidates = mutableListOf<RawCandidate>()
-        collectCandidates(root, settings, detailLevel, depth = 0, out = rawCandidates)
+        val rootRect = Rect().also { runCatching { root.getBoundsInScreen(it) } }
+        val screenBounds = if (!rootRect.isEmpty && rootRect.width() > 0 && rootRect.height() > 0) {
+            LabelTransformer.BoundsBox(rootRect.left, rootRect.top, rootRect.right, rootRect.bottom)
+        } else {
+            null
+        }
+        collectCandidates(root, settings, detailLevel, screenBounds, depth = 0, out = rawCandidates)
 
         // Sort visually: top-to-bottom, left-to-right respecting horizontal rows
         val sorted = sortVisually(rawCandidates)
@@ -229,6 +235,7 @@ object FocusNodeTree {
         node: AccessibilityNodeInfo?,
         settings: FocusSettings,
         detailLevel: FocusDetailLevel,
+        screenBounds: LabelTransformer.BoundsBox?,
         depth: Int,
         out: MutableList<RawCandidate>
     ) {
@@ -252,13 +259,13 @@ object FocusNodeTree {
         val isImageNode = isImageClass(className)
         val isHeadingNode = detectHeadingLevel(node) > 0
 
-        val skipDecorativeImage = isImageNode && directLabel.isBlank() && !settings.readDecorativeImages
+        val skipDecorativeImage = isImageNode && !isInteractive && directLabel.isBlank() && !settings.readDecorativeImages
 
         // Rule 2: Do NOT turn a clickable parent wrapper into a stop if it wraps separate clickable children.
         // Instead let each child button become its own separate stop!
         if (hasClickableDescendant) {
             for (i in 0 until node.childCount) {
-                collectCandidates(node.getChild(i), settings, detailLevel, depth + 1, out)
+                collectCandidates(node.getChild(i), settings, detailLevel, screenBounds, depth + 1, out)
             }
             return
         }
@@ -268,10 +275,10 @@ object FocusNodeTree {
         if (isPlainScrollWrapper) {
             // Still record list landmark in Detailed mode or when scrolling is the only clue
             if (detailLevel == FocusDetailLevel.DETAILED && hasBounds) {
-                out.add(buildCandidate(node, bounds, "Scrollable list", settings))
+                out.add(buildCandidate(node, bounds, "Scrollable list", settings, screenBounds))
             }
             for (i in 0 until node.childCount) {
-                collectCandidates(node.getChild(i), settings, detailLevel, depth + 1, out)
+                collectCandidates(node.getChild(i), settings, detailLevel, screenBounds, depth + 1, out)
             }
             return
         }
@@ -279,11 +286,8 @@ object FocusNodeTree {
         val shouldEmitNode = when {
             skipDecorativeImage -> false
             !hasBounds -> false
-            // Rule 1: Every clickable, long-clickable, checkable, editable node is ALWAYS a stop (even tiny ones!)
-            isInteractive -> {
-                val combined = directLabel.ifBlank { gatherNonClickableChildText(node) }
-                combined.isNotBlank() || settings.readUnlabelledButtons || isEditable
-            }
+            // Rule 1: Every clickable, long-clickable, checkable, editable node is ALWAYS a stop — never stay silent on a button!
+            isInteractive -> true
             isHeadingNode && directLabel.isNotBlank() -> true
             isImageNode && (directLabel.isNotBlank() || settings.readDecorativeImages) -> true
             detailLevel == FocusDetailLevel.SIMPLE -> {
@@ -301,15 +305,13 @@ object FocusNodeTree {
         }
 
         if (shouldEmitNode) {
-            val label = when {
+            val rawLabel = when {
                 directLabel.isNotBlank() -> directLabel
-                isInteractive -> gatherNonClickableChildText(node).ifBlank {
-                    if (isEditable) "Empty text box" else "Unlabelled button"
-                }
+                isInteractive -> gatherNonClickableChildText(node)
                 isImageNode -> "Image"
                 else -> "Unlabelled item"
             }
-            out.add(buildCandidate(node, bounds, label, settings))
+            out.add(buildCandidate(node, bounds, rawLabel, settings, screenBounds))
             // If this clickable parent absorbed its non-clickable children's text, do NOT emit those children again
             if (isInteractive && !hasSeparateClickableChild(node) && detailLevel != FocusDetailLevel.DETAILED) {
                 return
@@ -317,7 +319,7 @@ object FocusNodeTree {
         }
 
         for (i in 0 until node.childCount) {
-            collectCandidates(node.getChild(i), settings, detailLevel, depth + 1, out)
+            collectCandidates(node.getChild(i), settings, detailLevel, screenBounds, depth + 1, out)
         }
     }
 
@@ -374,7 +376,8 @@ object FocusNodeTree {
         node: AccessibilityNodeInfo,
         bounds: Rect,
         rawLabel: String,
-        settings: FocusSettings
+        settings: FocusSettings,
+        screenBounds: LabelTransformer.BoundsBox?
     ): RawCandidate {
         val className = node.className?.toString().orEmpty()
         val lowerClass = className.lowercase()
@@ -405,6 +408,32 @@ object FocusNodeTree {
             node.isClickable || node.isLongClickable ||
                 lowerClass.contains("button") || lowerRole.contains("button")
             )
+
+        // Transform icon symbols, aliases, resource IDs, nearby text, and corner into clear spoken labels
+        val viewId = runCatching { node.viewIdResourceName.orEmpty() }.getOrDefault("")
+        val nodeBox = LabelTransformer.BoundsBox(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        val isInteractiveAny = isButton || isControl || isEditable || node.isClickable || node.isLongClickable
+        val (inToolbar, inDialog) = detectContainerContext(node)
+        val nearbyTexts = if (rawLabel.trim().length <= 3 || isInteractiveAny || isImage) {
+            collectNearbyTexts(node, nodeBox)
+        } else {
+            emptyList()
+        }
+        val label = LabelTransformer.resolveLabel(
+            LabelTransformer.ContextHint(
+                rawLabel = rawLabel,
+                viewIdResourceName = viewId,
+                className = className,
+                bounds = nodeBox,
+                screenBounds = screenBounds,
+                nearbyTexts = nearbyTexts,
+                isInteractive = isInteractiveAny,
+                isEditable = isEditable,
+                isImage = isImage,
+                isInsideDialog = inDialog,
+                isInsideToolbar = inToolbar
+            )
+        )
 
         val sliderFraction = rangeInfo?.let { r ->
             val span = (r.max - r.min)
@@ -511,7 +540,7 @@ object FocusNodeTree {
         return RawCandidate(
             node = node,
             bounds = bounds,
-            label = rawLabel,
+            label = label,
             stateSuffix = stateSuffix,
             roleName = roleName,
             earconType = earconType,
@@ -530,6 +559,51 @@ object FocusNodeTree {
         )
     }
 
+    private fun detectContainerContext(node: AccessibilityNodeInfo): Pair<Boolean, Boolean> {
+        var inToolbar = false
+        var inDialog = false
+        var parent = runCatching { node.parent }.getOrNull()
+        var depth = 0
+        while (parent != null && depth < 4) {
+            val cls = parent.className?.toString()?.lowercase().orEmpty()
+            val role = runCatching {
+                parent.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString()?.lowercase().orEmpty()
+            }.getOrDefault("")
+            val pane = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { parent.paneTitle?.toString()?.lowercase().orEmpty() }.getOrDefault("")
+            } else ""
+            if (cls.contains("toolbar") || cls.contains("actionbar") || role.contains("toolbar") || role.contains("banner")) {
+                inToolbar = true
+            }
+            if (cls.contains("dialog") || cls.contains("alertdialog") || cls.contains("bottomsheet") ||
+                role.contains("dialog") || pane.contains("dialog") || pane.contains("sheet")
+            ) {
+                inDialog = true
+            }
+            parent = runCatching { parent.parent }.getOrNull()
+            depth++
+        }
+        return inToolbar to inDialog
+    }
+
+    private fun collectNearbyTexts(node: AccessibilityNodeInfo, targetBox: LabelTransformer.BoundsBox): List<String> {
+        val texts = mutableListOf<String>()
+        val parent = runCatching { node.parent }.getOrNull() ?: return texts
+        val count = runCatching { parent.childCount }.getOrDefault(0).coerceAtMost(12)
+        for (i in 0 until count) {
+            val sibling = runCatching { parent.getChild(i) }.getOrNull() ?: continue
+            if (sibling == node) continue
+            val sibRect = Rect()
+            runCatching { sibling.getBoundsInScreen(sibRect) }
+            val sibBox = LabelTransformer.BoundsBox(sibRect.left, sibRect.top, sibRect.right, sibRect.bottom)
+            if (sibBox.isValid && LabelTransformer.isNearby(targetBox, sibBox)) {
+                val t = extractDirectLabel(sibling)
+                if (t.isNotBlank()) texts.add(t)
+            }
+        }
+        return texts
+    }
+
     private fun buildSpokenText(
         cand: RawCandidate,
         label: String,
@@ -537,11 +611,12 @@ object FocusNodeTree {
         detailLevel: FocusDetailLevel
     ): String {
         val parts = mutableListOf(label)
-        if (cand.stateSuffix.isNotBlank() && !label.lowercase().contains(cand.stateSuffix)) {
+        val lowerLabel = label.lowercase()
+        if (cand.stateSuffix.isNotBlank() && !lowerLabel.contains(cand.stateSuffix)) {
             parts.add(cand.stateSuffix)
         }
         val shouldAnnounceRole = when {
-            cand.isButton && !label.lowercase().contains("button") -> true
+            cand.isButton && !lowerLabel.contains("button") -> true
             cand.headingLevel > 0 -> true
             cand.isLink || cand.isControl || cand.isEditable || cand.isImage || cand.isDisabled -> true
             detailLevel == FocusDetailLevel.DETAILED -> true

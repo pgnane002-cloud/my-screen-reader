@@ -1420,12 +1420,25 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             node.hintText?.toString()?.trim().orEmpty()
         } else ""
         val base = desc.ifBlank { text }.ifBlank { hint }.ifBlank { eventText }
-        if (base.isNotBlank()) return base
-        return if (node != null && (node.isClickable || node.isLongClickable) && currentFocusSettings.readUnlabelledButtons) {
-            "Unlabelled button"
-        } else {
-            ""
-        }
+        val isInteractive = node != null && (node.isClickable || node.isLongClickable || node.isCheckable || node.isEditable)
+        val className = node?.className?.toString().orEmpty()
+        val isImage = className.lowercase().let { it.contains("imageview") || it.contains("imagebutton") }
+        val viewId = runCatching { node?.viewIdResourceName.orEmpty() }.getOrDefault("")
+        val nodeRect = Rect().also { r -> runCatching { node?.getBoundsInScreen(r) } }
+        val screenRect = Rect().also { r -> runCatching { rootInActiveWindow?.getBoundsInScreen(r) } }
+        val resolved = LabelTransformer.resolveLabel(
+            LabelTransformer.ContextHint(
+                rawLabel = base,
+                viewIdResourceName = viewId,
+                className = className,
+                bounds = if (!nodeRect.isEmpty) LabelTransformer.BoundsBox(nodeRect.left, nodeRect.top, nodeRect.right, nodeRect.bottom) else null,
+                screenBounds = if (!screenRect.isEmpty) LabelTransformer.BoundsBox(screenRect.left, screenRect.top, screenRect.right, screenRect.bottom) else null,
+                isInteractive = isInteractive,
+                isEditable = node?.isEditable == true,
+                isImage = isImage
+            )
+        )
+        return if (isInteractive && resolved.isBlank()) "Unknown button" else resolved
     }
 
     private fun findActiveEditableNode(): AccessibilityNodeInfo? {
