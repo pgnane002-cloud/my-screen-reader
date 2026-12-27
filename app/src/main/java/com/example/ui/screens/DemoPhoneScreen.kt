@@ -53,19 +53,35 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.rememberSplineBasedDecay
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -75,6 +91,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.GestureRecognitionEngine
 import com.example.data.model.BuiltInAction
@@ -85,12 +104,15 @@ import com.example.data.model.GestureBinding
 import com.example.data.model.GestureSensitivity
 import com.example.data.model.GestureType
 import com.example.data.model.StepKind
+import com.example.service.ProportionalScrollCalculator
 import com.example.ui.MainViewModel
 import com.example.ui.theme.StatusActiveGreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Safe Tutorial & Demo Phone inside MyScreenReader.
@@ -107,6 +129,7 @@ fun DemoPhoneScreen(
     BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.speechSettings.collectAsStateWithLifecycle()
     val sensitivity = GestureSensitivity.fromId(settings.gestureSensitivityId)
 
@@ -114,20 +137,39 @@ fun DemoPhoneScreen(
     val demoEngine = remember { GestureRecognitionEngine() }
     demoEngine.sensitivity = sensitivity
     val pendingTapRef = remember { AtomicReference<Job?>(null) }
+    val pendingPhoneTapRef = remember { AtomicReference<Job?>(null) }
+    val flingJobRef = remember { AtomicReference<Job?>(null) }
 
     // 0 = Guided Gesture Tutorial, 1 = Practice Phone & Record
     var activeTab by remember { mutableIntStateOf(0) }
     var lessonIndex by remember { mutableIntStateOf(0) }
     val completedLessonIds = remember { mutableStateListOf<String>() }
-    var lastSpokenFeedback by remember { mutableStateOf("Tap Read Lesson or try the gesture in the box below.") }
+    var lastSpokenFeedback by remember { mutableStateOf("Raw touch active. Tap once for single tap, twice for double tap, or drag 1 finger to explore.") }
+    var livePadZoneText by remember { mutableStateOf("") }
+    var introSpoken by remember { mutableStateOf(false) }
 
     // Mock phone safe state (changes NOTHING on the real phone)
     var demoScreen by remember { mutableStateOf(DemoScreenKind.HOME) }
     var demoTorchOn by remember { mutableStateOf(false) }
     var demoWifiOn by remember { mutableStateOf(true) }
     var demoSoundOn by remember { mutableStateOf(true) }
-    var demoListOffset by remember { mutableIntStateOf(0) }
     var demoMessageSentCount by remember { mutableIntStateOf(0) }
+    var highlightedItemId by remember { mutableStateOf<String?>(null) }
+    var bodyOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
+    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    val itemLabels = remember { mutableStateMapOf<String, String>() }
+    val itemActions = remember { mutableStateMapOf<String, () -> Unit>() }
+    val demoListState = rememberLazyListState()
+    val splineDecay = rememberSplineBasedDecay<Float>()
+
+    LaunchedEffect(demoScreen) {
+        itemBounds.clear()
+        itemLabels.clear()
+        itemActions.clear()
+        highlightedItemId = null
+        pendingPhoneTapRef.getAndSet(null)?.cancel()
+        flingJobRef.getAndSet(null)?.cancel()
+    }
 
     // Recording state
     var isRecording by remember { mutableStateOf(false) }
@@ -137,10 +179,45 @@ fun DemoPhoneScreen(
     var assignMode by remember { mutableStateOf("routine") } // "routine" or "gesture"
     var selectedGestureForAssign by remember { mutableStateOf(GestureType.L_SHAPE) }
 
-    DisposableEffect(Unit) {
-        viewModel.speak("Tutorial and Demo Phone opened. Safe practice mode. Nothing real changes until you confirm.")
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.enterPracticeMode("demo_phone")
+                    if (!introSpoken) {
+                        introSpoken = true
+                        viewModel.speak(
+                            "Tutorial and Demo Phone opened. Raw touch is active here: single tap is single tap, " +
+                                "double tap is double tap, and dragging 1 finger explores items. Nothing real changes until you confirm."
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    pendingTapRef.getAndSet(null)?.cancel()
+                    pendingPhoneTapRef.getAndSet(null)?.cancel()
+                    flingJobRef.getAndSet(null)?.cancel()
+                    viewModel.exitPracticeMode("demo_phone")
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.enterPracticeMode("demo_phone")
+            if (!introSpoken) {
+                introSpoken = true
+                viewModel.speak(
+                    "Tutorial and Demo Phone opened. Raw touch is active here: single tap is single tap, " +
+                        "double tap is double tap, and dragging 1 finger explores items. Nothing real changes until you confirm."
+                )
+            }
+        }
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             pendingTapRef.getAndSet(null)?.cancel()
+            pendingPhoneTapRef.getAndSet(null)?.cancel()
+            flingJobRef.getAndSet(null)?.cancel()
+            viewModel.exitPracticeMode("demo_phone")
         }
     }
 
@@ -364,7 +441,7 @@ fun DemoPhoneScreen(
                 }
             }
 
-            // Interactive Gesture Practice Pad
+            // Interactive Gesture Practice Pad (raw touch: 1-finger drag explores zones, single tap != double tap)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -372,21 +449,53 @@ fun DemoPhoneScreen(
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .pointerInput(sensitivity, density, lessonIndex) {
+                        var dragStart: Offset? = null
+                        var lastZone = ""
+                        var lastZoneSpeakMs = 0L
+                        var activeCount = 0
+                        var sawMulti = false
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val now = System.currentTimeMillis()
                                 var anyPressed = false
+                                activeCount = 0
                                 for (change in event.changes) {
                                     val idInt = change.id.value.toInt()
                                     val pos = change.position
+                                    if (change.pressed) activeCount++
                                     when {
                                         change.pressed && !change.previousPressed -> {
                                             pendingTapRef.getAndSet(null)?.cancel()
+                                            if (activeCount == 1 && !sawMulti) {
+                                                dragStart = pos
+                                                lastZone = ""
+                                                livePadZoneText = ""
+                                            } else {
+                                                sawMulti = true
+                                            }
                                             demoEngine.beginPointer(idInt, pos.x, pos.y, now)
                                         }
                                         change.pressed && change.previousPressed -> {
                                             demoEngine.movePointer(idInt, pos.x, pos.y, now)
+                                            if (activeCount == 1 && !sawMulti) {
+                                                val start = dragStart
+                                                if (start != null) {
+                                                    val dist = hypot(pos.x - start.x, pos.y - start.y)
+                                                    if (dist >= 20f * density) {
+                                                        val xFrac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                        val yFrac = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                        val zone = ProportionalScrollCalculator.describePadZone(xFrac, yFrac)
+                                                        livePadZoneText = "$zone • ${dist.toInt()} px"
+                                                        if (zone != lastZone && (now - lastZoneSpeakMs) >= 400L) {
+                                                            lastZone = zone
+                                                            lastZoneSpeakMs = now
+                                                            viewModel.hapticAudioEngine.vibrateTick()
+                                                            viewModel.speak(zone)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         !change.pressed && change.previousPressed -> {
                                             demoEngine.endPointer(idInt, pos.x, pos.y, now)
@@ -396,6 +505,8 @@ fun DemoPhoneScreen(
                                     change.consume()
                                 }
                                 if (!anyPressed) {
+                                    dragStart = null
+                                    sawMulti = false
                                     val result = demoEngine.finalizeIfAllLifted(now, density)
                                     if (result != null) {
                                         when {
@@ -450,8 +561,15 @@ fun DemoPhoneScreen(
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (livePadZoneText.isNotEmpty()) {
+                        Text(
+                            text = livePadZoneText,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
-                        text = "Safe zone — real phone actions will not run.",
+                        text = "Raw touch active — single tap, double tap, and 1-finger drag work directly. Real phone actions never run.",
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.secondary
@@ -536,230 +654,538 @@ fun DemoPhoneScreen(
                         )
                     }
 
-                    // Mock Screen Body
-                    LazyColumn(
+                    // Helper to find item under root coordinates
+                    fun hitTestItem(rootPoint: Offset): String? {
+                        val visibleListIds = if (demoScreen == DemoScreenKind.LIST_PRACTICE) {
+                            demoListState.layoutInfo.visibleItemsInfo.map { "list_${it.index}" }.toSet()
+                        } else {
+                            null
+                        }
+                        return itemBounds.entries.firstOrNull { (id, rect) ->
+                            (visibleListIds == null || !id.startsWith("list_") || id in visibleListIds) &&
+                                rect.contains(rootPoint)
+                        }?.key
+                    }
+
+                    fun registerTarget(id: String, label: String, onActivate: () -> Unit): Modifier {
+                        itemLabels[id] = label
+                        itemActions[id] = onActivate
+                        return Modifier.onGloballyPositioned { coords ->
+                            itemBounds[id] = coords.boundsInRoot()
+                        }
+                    }
+
+                    fun announceStoppedListItem() {
+                        val visible = demoListState.layoutInfo.visibleItemsInfo
+                        if (visible.isEmpty()) return
+                        val viewportMid = (demoListState.layoutInfo.viewportStartOffset + demoListState.layoutInfo.viewportEndOffset) / 2
+                        val nearest = visible.minByOrNull { abs((it.offset + it.size / 2) - viewportMid) } ?: visible.first()
+                        val idx = nearest.index.coerceIn(0, DemoPhoneCatalog.demoLongListItems.lastIndex)
+                        val label = DemoPhoneCatalog.demoLongListItems[idx]
+                        highlightedItemId = "list_$idx"
+                        announce("Stopped at $label")
+                    }
+
+                    val currentDemoScreen by rememberUpdatedState(demoScreen)
+
+                    // For List Practice, keep quick Up/Down step buttons pinned above the raw proportional scrolling list
+                    if (demoScreen == DemoScreenKind.LIST_PRACTICE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        demoListState.animateScrollBy(-160f * density)
+                                        announceStoppedListItem()
+                                    }
+                                    recordDemoStep(
+                                        "Scroll Up",
+                                        StepKind.SWIPE_DIRECTION,
+                                        "Up",
+                                        suggestedAction = BuiltInAction.SCROLL_UP
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("demo_list_scroll_up")
+                            ) { Text("Scroll Up") }
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        demoListState.animateScrollBy(160f * density)
+                                        announceStoppedListItem()
+                                    }
+                                    recordDemoStep(
+                                        "Scroll Down",
+                                        StepKind.SWIPE_DIRECTION,
+                                        "Down",
+                                        suggestedAction = BuiltInAction.SCROLL_DOWN
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("demo_list_scroll_down")
+                            ) { Text("Scroll Down") }
+                        }
+                    }
+
+                    // Raw-touch Mock Screen Body:
+                    // - 1-finger drag explores and announces items under finger (no two fingers needed)
+                    // - Single tap speaks the item (does NOT activate)
+                    // - Double tap activates the item safely
+                    // - On Demo Long List, vertical drag scrolls proportionally 1:1 with finger + momentum fling
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .weight(1f)
+                            .onGloballyPositioned { coords ->
+                                bodyOffsetInRoot = coords.positionInRoot()
+                            }
+                            .pointerInput(sensitivity, density) {
+                                val touchSlopPx = 14f * density
+                                val listDragSlopPx = 18f * density
+                                var downPos = Offset.Zero
+                                var lastPos = Offset.Zero
+                                var downTime = 0L
+                                var lastTapTime = 0L
+                                var lastTapItemId: String? = null
+                                var isDragging = false
+                                var isListScrolling = false
+                                var lastExploredId: String? = null
+                                var lastExploreSpeakMs = 0L
+                                val velocityTracker = VelocityTracker()
+
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val now = System.currentTimeMillis()
+                                        val change = event.changes.firstOrNull() ?: continue
+                                        val pos = change.position
+                                        val rootPos = pos + bodyOffsetInRoot
+
+                                        when {
+                                            change.pressed && !change.previousPressed -> {
+                                                flingJobRef.getAndSet(null)?.cancel()
+                                                downPos = pos
+                                                lastPos = pos
+                                                downTime = now
+                                                isDragging = false
+                                                isListScrolling = false
+                                                lastExploredId = null
+                                                velocityTracker.resetTracking()
+                                                velocityTracker.addPosition(change.uptimeMillis, pos)
+                                                val hit = hitTestItem(rootPos)
+                                                if (hit != null) {
+                                                    highlightedItemId = hit
+                                                }
+                                                change.consume()
+                                            }
+                                            change.pressed && change.previousPressed -> {
+                                                val deltaY = pos.y - lastPos.y
+                                                val distFromDown = hypot(pos.x - downPos.x, pos.y - downPos.y)
+                                                velocityTracker.addPosition(change.uptimeMillis, pos)
+
+                                                if (currentDemoScreen == DemoScreenKind.LIST_PRACTICE) {
+                                                    if (!isListScrolling && abs(pos.y - downPos.y) >= listDragSlopPx &&
+                                                        abs(pos.y - downPos.y) > abs(pos.x - downPos.x) * 1.15f
+                                                    ) {
+                                                        isListScrolling = true
+                                                        isDragging = true
+                                                        pendingPhoneTapRef.getAndSet(null)?.cancel()
+                                                    }
+                                                    if (isListScrolling) {
+                                                        scope.launch {
+                                                            demoListState.scrollBy(-deltaY)
+                                                        }
+                                                    } else if (distFromDown >= touchSlopPx) {
+                                                        isDragging = true
+                                                        val hit = hitTestItem(rootPos)
+                                                        if (hit != null && hit != lastExploredId && (now - lastExploreSpeakMs) >= 220L) {
+                                                            lastExploredId = hit
+                                                            lastExploreSpeakMs = now
+                                                            highlightedItemId = hit
+                                                            val label = itemLabels[hit].orEmpty()
+                                                            if (label.isNotEmpty()) {
+                                                                viewModel.hapticAudioEngine.vibrateTick()
+                                                                announce(label)
+                                                            }
+                                                        }
+                                                    }
+                                                } else if (distFromDown >= touchSlopPx) {
+                                                    isDragging = true
+                                                    pendingPhoneTapRef.getAndSet(null)?.cancel()
+                                                    val hit = hitTestItem(rootPos)
+                                                    if (hit != null && hit != lastExploredId && (now - lastExploreSpeakMs) >= 200L) {
+                                                        lastExploredId = hit
+                                                        lastExploreSpeakMs = now
+                                                        highlightedItemId = hit
+                                                        val label = itemLabels[hit].orEmpty()
+                                                        if (label.isNotEmpty()) {
+                                                            viewModel.hapticAudioEngine.vibrateTick()
+                                                            announce(label)
+                                                        }
+                                                    }
+                                                }
+                                                lastPos = pos
+                                                change.consume()
+                                            }
+                                            !change.pressed && change.previousPressed -> {
+                                                change.consume()
+                                                if (isListScrolling) {
+                                                    val velY = velocityTracker.calculateVelocity().y
+                                                    if (abs(velY) >= 220f) {
+                                                        flingJobRef.getAndSet(null)?.cancel()
+                                                        flingJobRef.set(scope.launch {
+                                                            var lastValue = 0f
+                                                            AnimationState(
+                                                                initialValue = 0f,
+                                                                initialVelocity = -velY
+                                                            ).animateDecay(splineDecay) {
+                                                                val delta = value - lastValue
+                                                                lastValue = value
+                                                                val consumed = demoListState.dispatchRawDelta(delta)
+                                                                if (abs(delta) > 1f && abs(consumed) < 0.5f) {
+                                                                    cancelAnimation()
+                                                                }
+                                                            }
+                                                            announceStoppedListItem()
+                                                        })
+                                                    } else {
+                                                        announceStoppedListItem()
+                                                    }
+                                                } else if (!isDragging && (now - downTime) < sensitivity.longPressMs) {
+                                                    val hit = hitTestItem(rootPos)
+                                                    if (hit != null) {
+                                                        highlightedItemId = hit
+                                                        val label = itemLabels[hit].orEmpty()
+                                                        val isDoubleTap = hit == lastTapItemId &&
+                                                            (now - lastTapTime) <= sensitivity.multiTapWindowMs
+                                                        if (isDoubleTap) {
+                                                            pendingPhoneTapRef.getAndSet(null)?.cancel()
+                                                            lastTapItemId = null
+                                                            lastTapTime = 0L
+                                                            viewModel.hapticAudioEngine.vibrateGestureConfirmed()
+                                                            val action = itemActions[hit]
+                                                            if (action != null) {
+                                                                action()
+                                                            } else {
+                                                                announce("Double tap: $label")
+                                                            }
+                                                        } else {
+                                                            lastTapItemId = hit
+                                                            lastTapTime = now
+                                                            pendingPhoneTapRef.getAndSet(null)?.cancel()
+                                                            pendingPhoneTapRef.set(scope.launch {
+                                                                delay(sensitivity.multiTapWindowMs + 20L)
+                                                                lastTapItemId = null
+                                                                viewModel.hapticAudioEngine.vibrateTick()
+                                                                announce("Single tap: $label. Double tap to open.")
+                                                            })
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .testTag("demo_phone_raw_surface")
                     ) {
-                        when (demoScreen) {
-                            DemoScreenKind.HOME -> {
-                                item {
-                                    Text(
-                                        text = "Tap any demo button below. Real phone settings never change.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                item {
-                                    DemoButtonRow("Open Messages", Icons.Rounded.Message, "demo_btn_messages") {
-                                        demoScreen = DemoScreenKind.MESSAGES
-                                        recordDemoStep("Open Messages", StepKind.OPEN_APP, "Messages")
-                                    }
-                                }
-                                item {
-                                    DemoButtonRow("Open Phone Dialer", Icons.Rounded.Phone, "demo_btn_phone") {
-                                        demoScreen = DemoScreenKind.PHONE
-                                        recordDemoStep("Open Phone", StepKind.OPEN_APP, "Phone")
-                                    }
-                                }
-                                item {
-                                    DemoButtonRow("Practice Scrolling List", Icons.AutoMirrored.Rounded.List, "demo_btn_list") {
-                                        demoScreen = DemoScreenKind.LIST_PRACTICE
-                                        demoListOffset = 0
-                                        recordDemoStep("Open List", StepKind.SPEAK_TEXT, "Opened list")
-                                    }
-                                }
-                                item {
-                                    DemoButtonRow("Open Demo Settings", Icons.Rounded.Settings, "demo_btn_settings") {
-                                        demoScreen = DemoScreenKind.SETTINGS
-                                        recordDemoStep("Open Settings", StepKind.OPEN_APP, "Settings")
-                                    }
-                                }
-                                item {
-                                    DemoButtonRow(
-                                        if (demoTorchOn) "Turn Flashlight Off (Demo: ON)" else "Turn Flashlight On (Demo: OFF)",
-                                        Icons.Rounded.FlashlightOn,
-                                        "demo_btn_torch"
-                                    ) {
-                                        demoTorchOn = !demoTorchOn
-                                        recordDemoStep(
-                                            "Turn Flashlight On/Off",
-                                            StepKind.TOGGLE_TORCH,
-                                            suggestedAction = BuiltInAction.TOGGLE_TORCH
-                                        )
-                                    }
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                recordDemoStep(
-                                                    "Speak Time",
-                                                    StepKind.CURRENT_TIME,
-                                                    suggestedAction = BuiltInAction.CURRENT_TIME
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Schedule, contentDescription = null)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Time")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                recordDemoStep(
-                                                    "Speak Battery",
-                                                    StepKind.BATTERY_LEVEL,
-                                                    suggestedAction = BuiltInAction.BATTERY_LEVEL
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Battery")
-                                        }
-                                    }
-                                }
-                            }
-
-                            DemoScreenKind.MESSAGES -> {
-                                item {
-                                    Text("Sample friend chat (fake practice message, not real).", style = MaterialTheme.typography.bodySmall)
-                                }
-                                item {
-                                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        LazyColumn(
+                            state = demoListState,
+                            modifier = Modifier.fillMaxSize(),
+                            userScrollEnabled = false,
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when (demoScreen) {
+                                DemoScreenKind.HOME -> {
+                                    item {
                                         Text(
-                                            text = "Friend: Hello! Try pressing Send Practice Message below.",
-                                            modifier = Modifier.padding(14.dp)
+                                            text = "Drag 1 finger to explore. Single tap reads item. Double tap opens it.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-                                item {
-                                    Button(
-                                        onClick = {
-                                            demoMessageSentCount++
-                                            recordDemoStep("Speak Message", StepKind.SPEAK_TEXT, "Hello from demo")
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                    ) {
-                                        Text("Send Practice Message (Sent: $demoMessageSentCount)")
+                                    item {
+                                        DemoButtonRow(
+                                            label = "Open Messages",
+                                            icon = Icons.Rounded.Message,
+                                            testTag = "demo_btn_messages",
+                                            highlighted = highlightedItemId == "home_messages",
+                                            modifier = registerTarget("home_messages", "Open Messages") {
+                                                demoScreen = DemoScreenKind.MESSAGES
+                                                recordDemoStep("Open Messages", StepKind.OPEN_APP, "Messages")
+                                            }
+                                        )
                                     }
-                                }
-                            }
-
-                            DemoScreenKind.PHONE -> {
-                                item {
-                                    Text("Practice calling safely. No real phone call is placed.", style = MaterialTheme.typography.bodySmall)
-                                }
-                                item {
-                                    DemoButtonRow("Practice Ring Sound", Icons.Rounded.PlayArrow, "demo_btn_ring") {
-                                        recordDemoStep("Speak Hello", StepKind.SPEAK_TEXT, "Calling practice friend")
+                                    item {
+                                        DemoButtonRow(
+                                            label = "Open Phone Dialer",
+                                            icon = Icons.Rounded.Phone,
+                                            testTag = "demo_btn_phone",
+                                            highlighted = highlightedItemId == "home_phone",
+                                            modifier = registerTarget("home_phone", "Open Phone Dialer") {
+                                                demoScreen = DemoScreenKind.PHONE
+                                                recordDemoStep("Open Phone", StepKind.OPEN_APP, "Phone")
+                                            }
+                                        )
                                     }
-                                }
-                            }
-
-                            DemoScreenKind.LIST_PRACTICE -> {
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                demoListOffset = (demoListOffset - 4).coerceAtLeast(0)
+                                    item {
+                                        DemoButtonRow(
+                                            label = "Practice Scrolling List",
+                                            icon = Icons.AutoMirrored.Rounded.List,
+                                            testTag = "demo_btn_list",
+                                            highlighted = highlightedItemId == "home_list",
+                                            modifier = registerTarget("home_list", "Practice Scrolling List") {
+                                                demoScreen = DemoScreenKind.LIST_PRACTICE
+                                                recordDemoStep("Open List", StepKind.SPEAK_TEXT, "Opened list")
+                                            }
+                                        )
+                                    }
+                                    item {
+                                        DemoButtonRow(
+                                            label = "Open Demo Settings",
+                                            icon = Icons.Rounded.Settings,
+                                            testTag = "demo_btn_settings",
+                                            highlighted = highlightedItemId == "home_settings",
+                                            modifier = registerTarget("home_settings", "Open Demo Settings") {
+                                                demoScreen = DemoScreenKind.SETTINGS
+                                                recordDemoStep("Open Settings", StepKind.OPEN_APP, "Settings")
+                                            }
+                                        )
+                                    }
+                                    item {
+                                        val torchLabel = if (demoTorchOn) "Turn Flashlight Off (Demo: ON)" else "Turn Flashlight On (Demo: OFF)"
+                                        DemoButtonRow(
+                                            label = torchLabel,
+                                            icon = Icons.Rounded.FlashlightOn,
+                                            testTag = "demo_btn_torch",
+                                            highlighted = highlightedItemId == "home_torch",
+                                            modifier = registerTarget("home_torch", torchLabel) {
+                                                demoTorchOn = !demoTorchOn
                                                 recordDemoStep(
-                                                    "Scroll Up",
-                                                    StepKind.SWIPE_DIRECTION,
-                                                    "Up",
-                                                    suggestedAction = BuiltInAction.SCROLL_UP
+                                                    "Turn Flashlight On/Off",
+                                                    StepKind.TOGGLE_TORCH,
+                                                    suggestedAction = BuiltInAction.TOGGLE_TORCH
                                                 )
+                                            }
+                                        )
+                                    }
+                                    item {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = {},
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .then(
+                                                        registerTarget("home_time", "Speak Time") {
+                                                            recordDemoStep(
+                                                                "Speak Time",
+                                                                StepKind.CURRENT_TIME,
+                                                                suggestedAction = BuiltInAction.CURRENT_TIME
+                                                            )
+                                                        }
+                                                    )
+                                            ) {
+                                                Icon(Icons.Rounded.Schedule, contentDescription = null)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Time")
+                                            }
+                                            OutlinedButton(
+                                                onClick = {},
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .then(
+                                                        registerTarget("home_battery", "Speak Battery") {
+                                                            recordDemoStep(
+                                                                "Speak Battery",
+                                                                StepKind.BATTERY_LEVEL,
+                                                                suggestedAction = BuiltInAction.BATTERY_LEVEL
+                                                            )
+                                                        }
+                                                    )
+                                            ) {
+                                                Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Battery")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                DemoScreenKind.MESSAGES -> {
+                                    item {
+                                        Text("Drag 1 finger to hear. Double tap to send a fake practice message.", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    item {
+                                        val msgText = "Friend: Hello! Try double tapping Send Practice Message below."
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = if (highlightedItemId == "msg_incoming") {
+                                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                null
                                             },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) { Text("Scroll Up") }
+                                            modifier = registerTarget("msg_incoming", msgText) {
+                                                announce(msgText)
+                                            }
+                                        ) {
+                                            Text(text = msgText, modifier = Modifier.padding(14.dp))
+                                        }
+                                    }
+                                    item {
+                                        val sendLabel = "Send Practice Message (Sent: $demoMessageSentCount)"
                                         Button(
-                                            onClick = {
-                                                val maxOffset = (DemoPhoneCatalog.demoLongListItems.size - 5).coerceAtLeast(0)
-                                                demoListOffset = (demoListOffset + 4).coerceAtMost(maxOffset)
-                                                recordDemoStep(
-                                                    "Scroll Down",
-                                                    StepKind.SWIPE_DIRECTION,
-                                                    "Down",
-                                                    suggestedAction = BuiltInAction.SCROLL_DOWN
+                                            onClick = {},
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .then(
+                                                    registerTarget("msg_send", sendLabel) {
+                                                        demoMessageSentCount++
+                                                        recordDemoStep("Speak Message", StepKind.SPEAK_TEXT, "Hello from demo")
+                                                    }
                                                 )
+                                        ) {
+                                            Text(sendLabel)
+                                        }
+                                    }
+                                }
+
+                                DemoScreenKind.PHONE -> {
+                                    item {
+                                        Text("Practice calling safely. No real phone call is placed.", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    item {
+                                        DemoButtonRow(
+                                            label = "Practice Ring Sound",
+                                            icon = Icons.Rounded.PlayArrow,
+                                            testTag = "demo_btn_ring",
+                                            highlighted = highlightedItemId == "phone_ring",
+                                            modifier = registerTarget("phone_ring", "Practice Ring Sound") {
+                                                recordDemoStep("Speak Hello", StepKind.SPEAK_TEXT, "Calling practice friend")
+                                            }
+                                        )
+                                    }
+                                }
+
+                                DemoScreenKind.LIST_PRACTICE -> {
+                                    item {
+                                        Text(
+                                            text = "Drag slowly to move a little, flick fast to coast with momentum. Stops where you lift.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    itemsIndexed(DemoPhoneCatalog.demoLongListItems) { idx, itemText ->
+                                        val itemId = "list_$idx"
+                                        val isHighlighted = highlightedItemId == itemId
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 56.dp)
+                                                .then(
+                                                    registerTarget(itemId, itemText) {
+                                                        announce("Opened $itemText")
+                                                    }
+                                                ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isHighlighted) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            border = if (isHighlighted) {
+                                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                            }
+                                        ) {
+                                            Text(
+                                                text = itemText,
+                                                modifier = Modifier.padding(14.dp),
+                                                style = MaterialTheme.typography.bodyLarge
+                                            )
+                                        }
+                                    }
+                                }
+
+                                DemoScreenKind.SETTINGS -> {
+                                    item {
+                                        val wifiLabel = "Demo Wi-Fi Switch, ${if (demoWifiOn) "ON" else "OFF"}"
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = if (highlightedItemId == "set_wifi") {
+                                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                null
                                             },
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) { Text("Scroll Down") }
-                                    }
-                                }
-                                val slice = DemoPhoneCatalog.demoLongListItems.drop(demoListOffset).take(5)
-                                itemsIndexed(slice) { idx, itemText ->
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .clickable(role = Role.Button) {
-                                                announce("Selected $itemText")
-                                            },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Text(
-                                            text = itemText,
-                                            modifier = Modifier.padding(14.dp),
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
-                                    }
-                                }
-                            }
-
-                            DemoScreenKind.SETTINGS -> {
-                                item {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 56.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Demo Wi-Fi Switch", modifier = Modifier.weight(1f))
-                                        Switch(
-                                            checked = demoWifiOn,
-                                            onCheckedChange = {
-                                                demoWifiOn = it
-                                                recordDemoStep("Wait 1 second", StepKind.WAIT_SECONDS, numericValue = 1)
-                                            }
-                                        )
-                                    }
-                                }
-                                item {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 56.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Demo Sound Switch", modifier = Modifier.weight(1f))
-                                        Switch(
-                                            checked = demoSoundOn,
-                                            onCheckedChange = {
-                                                demoSoundOn = it
-                                                recordDemoStep(
-                                                    "Volume Up",
-                                                    StepKind.VOLUME_UP,
-                                                    suggestedAction = BuiltInAction.VOLUME_UP
+                                                .fillMaxWidth()
+                                                .heightIn(min = 56.dp)
+                                                .then(
+                                                    registerTarget("set_wifi", wifiLabel) {
+                                                        demoWifiOn = !demoWifiOn
+                                                        recordDemoStep("Wait 1 second", StepKind.WAIT_SECONDS, numericValue = 1)
+                                                    }
                                                 )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Demo Wi-Fi Switch", modifier = Modifier.weight(1f))
+                                                Switch(checked = demoWifiOn, onCheckedChange = null)
                                             }
-                                        )
+                                        }
+                                    }
+                                    item {
+                                        val soundLabel = "Demo Sound Switch, ${if (demoSoundOn) "ON" else "OFF"}"
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = if (highlightedItemId == "set_sound") {
+                                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                null
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 56.dp)
+                                                .then(
+                                                    registerTarget("set_sound", soundLabel) {
+                                                        demoSoundOn = !demoSoundOn
+                                                        recordDemoStep(
+                                                            "Volume Up",
+                                                            StepKind.VOLUME_UP,
+                                                            suggestedAction = BuiltInAction.VOLUME_UP
+                                                        )
+                                                    }
+                                                )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Demo Sound Switch", modifier = Modifier.weight(1f))
+                                                Switch(checked = demoSoundOn, onCheckedChange = null)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -958,18 +1384,25 @@ private fun DemoButtonRow(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     testTag: String,
-    onClick: () -> Unit
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClick = onClick)
             .testTag(testTag),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        border = BorderStroke(
+            width = if (highlighted) 2.dp else 1.dp,
+            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        )
     ) {
         Row(
             modifier = Modifier

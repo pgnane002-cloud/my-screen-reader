@@ -40,6 +40,13 @@ object DemoPhoneCatalog {
 
     val guidedLessons: List<DemoLesson> = listOf(
         DemoLesson(
+            id = "lesson_single_tap",
+            title = "Single tap to hear",
+            simplePrompt = "Tap once with 1 finger.",
+            whatItDoes = "In practice mode, single tap is recognized as a single tap and reads what you touched.",
+            expectedGesture = GestureType.SINGLE_TAP
+        ),
+        DemoLesson(
             id = "lesson_next",
             title = "Move to next item",
             simplePrompt = "Slide 1 finger to the right.",

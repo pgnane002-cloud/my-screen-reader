@@ -19,8 +19,8 @@ android {
     applicationId = "com.aistudio.myscreenreader.kvrxqt"
     minSdk = 24
     targetSdk = 37
-    versionCode = 14
-    versionName = "1.6.6"
+    versionCode = 15
+    versionName = "1.6.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

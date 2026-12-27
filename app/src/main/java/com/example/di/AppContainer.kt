@@ -90,6 +90,11 @@ class AppContainer(context: Context) {
         _windowBrightness.value = value.coerceIn(0.03f, 1.0f)
     }
 
+    private val activePracticeScreens = mutableSetOf<String>()
+
+    @Volatile
+    private var pendingScrollMotion: com.example.service.ScrollMotionSample? = null
+
     private val _isGestureTestMode = MutableStateFlow(false)
     val isGestureTestMode: StateFlow<Boolean> = _isGestureTestMode.asStateFlow()
 
@@ -224,10 +229,28 @@ class AppContainer(context: Context) {
         }
     }
 
-    fun setGestureTestMode(enabled: Boolean) {
-        _isGestureTestMode.value = enabled
+    fun enterPracticeMode(screenId: String) {
+        val wasEmpty = activePracticeScreens.isEmpty()
+        activePracticeScreens.add(screenId)
+        _isGestureTestMode.value = true
         gestureRecognitionEngine.clearPendingTap()
         gestureRecognitionEngine.resetActiveTracking()
+        if (wasEmpty) {
+            ScreenReaderAccessibilityService.activeService.value?.setPracticeRawTouchBypass(true)
+        }
+    }
+
+    fun exitPracticeMode(screenId: String) {
+        activePracticeScreens.remove(screenId)
+        val stillActive = activePracticeScreens.isNotEmpty()
+        _isGestureTestMode.value = stillActive
+        if (!stillActive) {
+            ScreenReaderAccessibilityService.activeService.value?.setPracticeRawTouchBypass(false)
+        }
+    }
+
+    fun setGestureTestMode(enabled: Boolean) {
+        if (enabled) enterPracticeMode("gesture_test") else exitPracticeMode("gesture_test")
     }
 
     fun resolveEffectiveBinding(gestureType: GestureType): GestureBinding {
@@ -288,19 +311,24 @@ class AppContainer(context: Context) {
         ttsManager.speak(spoken, flushQueue = true)
     }
 
-    fun handleGesture(gestureType: GestureType) {
+    fun handleGesture(
+        gestureType: GestureType,
+        motionSample: com.example.service.ScrollMotionSample? = null
+    ) {
         try {
             if (_isGestureTestMode.value) {
-                reportRecognizedTestGesture(gestureType, detailSuffix = "via system gesture")
                 return
             }
             val binding = resolveEffectiveBinding(gestureType)
             if (!binding.isCustomRoutine && binding.actionId == BuiltInAction.NONE.id) {
                 return
             }
+            pendingScrollMotion = motionSample
             appScope.launch {
                 try {
-                    actionExecutor.executeBinding(binding, _currentRoutines.value)
+                    val sample = pendingScrollMotion
+                    pendingScrollMotion = null
+                    actionExecutor.executeBinding(binding, _currentRoutines.value, sample)
                 } catch (t: Throwable) {
                     com.example.core.SafeErrorHandler.reportError(
                         appContext,

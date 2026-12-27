@@ -29,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -50,21 +51,27 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GestureSensitivity
+import com.example.data.model.GestureType
+import com.example.service.ProportionalScrollCalculator
 import com.example.ui.MainViewModel
 import com.example.ui.theme.StatusActiveGreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.hypot
 
 /**
  * Full-screen gesture practice area.
+ * - Bypasses accessibility double-tap-to-activate ONLY while visible (restored on stop/exit).
  * - Tracks ALL pointers simultaneously (1, 2, 3, or 4+ fingers).
- * - Waits until ALL fingers are lifted, then classifies using max pointer count reached.
+ * - Single tap is recognized as single tap; double tap as double tap; 1-finger drag explores zones live.
  * - Never triggers real assigned functions while open.
- * - Speaks exactly what was detected, what action it is assigned to, or why it wasn't recognised.
  */
 @Composable
 fun GestureTestScreen(
@@ -75,6 +82,7 @@ fun GestureTestScreen(
     BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
+    val lifecycleOwner = LocalLifecycleOwner.current
     val report by viewModel.lastTestGestureReport.collectAsStateWithLifecycle()
     val settings by viewModel.speechSettings.collectAsStateWithLifecycle()
     val sensitivity = GestureSensitivity.fromId(settings.gestureSensitivityId)
@@ -82,15 +90,46 @@ fun GestureTestScreen(
     var liveFingers by remember { mutableIntStateOf(0) }
     var maxFingersSeen by remember { mutableIntStateOf(0) }
     var drawVersion by remember { mutableIntStateOf(0) }
+    var liveDragInfo by remember { mutableStateOf("") }
+    var introSpoken by remember { mutableStateOf(false) }
     val activeTrails = remember { mutableStateMapOf<Long, MutableList<Offset>>() }
     val pendingTapRef = remember { AtomicReference<Job?>(null) }
 
-    DisposableEffect(Unit) {
-        viewModel.setGestureTestMode(true)
-        viewModel.speak("Gesture test mode open. Perform any 1, 2, 3, or 4 finger gesture on the screen. No real action will run.")
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.enterPracticeMode("gesture_test")
+                    if (!introSpoken) {
+                        introSpoken = true
+                        viewModel.speak(
+                            "Gesture practice open. Single tap is single tap, double tap is double tap, " +
+                                "and dragging 1 finger explores zones. No real action will run."
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    pendingTapRef.getAndSet(null)?.cancel()
+                    viewModel.exitPracticeMode("gesture_test")
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.enterPracticeMode("gesture_test")
+            if (!introSpoken) {
+                introSpoken = true
+                viewModel.speak(
+                    "Gesture practice open. Single tap is single tap, double tap is double tap, " +
+                        "and dragging 1 finger explores zones. No real action will run."
+                )
+            }
+        }
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             pendingTapRef.getAndSet(null)?.cancel()
-            viewModel.setGestureTestMode(false)
+            viewModel.exitPracticeMode("gesture_test")
         }
     }
 
@@ -214,12 +253,18 @@ fun GestureTestScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("gesture_test_result_detail")
                 )
-                if (liveFingers > 0 || maxFingersSeen > 0) {
+                if (liveFingers > 0 || maxFingersSeen > 0 || liveDragInfo.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Fingers touching: $liveFingers • Max counted: $maxFingersSeen",
+                        text = buildString {
+                            append("Fingers touching: $liveFingers • Max counted: $maxFingersSeen")
+                            if (liveDragInfo.isNotEmpty()) {
+                                append(" • $liveDragInfo")
+                            }
+                        },
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -233,6 +278,11 @@ fun GestureTestScreen(
                 .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(24.dp))
                 .pointerInput(sensitivity, density) {
                     val engine = viewModel.gestureRecognitionEngine
+                    var singleFingerStart: Offset? = null
+                    var singleFingerStartTime = 0L
+                    var lastAnnouncedZone = ""
+                    var lastZoneSpeakMs = 0L
+                    var multiFingerInStroke = false
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -248,6 +298,13 @@ fun GestureTestScreen(
                                         pendingTapRef.getAndSet(null)?.cancel()
                                         if (activeTrails.isEmpty()) {
                                             maxFingersSeen = 0
+                                            singleFingerStart = pos
+                                            singleFingerStartTime = now
+                                            lastAnnouncedZone = ""
+                                            multiFingerInStroke = false
+                                            liveDragInfo = ""
+                                        } else {
+                                            multiFingerInStroke = true
                                         }
                                         activeTrails[idLong] = mutableListOf(pos)
                                         engine.beginPointer(idInt, pos.x, pos.y, now)
@@ -255,6 +312,26 @@ fun GestureTestScreen(
                                     change.pressed && change.previousPressed -> {
                                         activeTrails.getOrPut(idLong) { mutableListOf() }.add(pos)
                                         engine.movePointer(idInt, pos.x, pos.y, now)
+                                        if (activeTrails.size == 1 && !multiFingerInStroke) {
+                                            val start = singleFingerStart
+                                            if (start != null) {
+                                                val dist = hypot(pos.x - start.x, pos.y - start.y)
+                                                if (dist >= 20f * density) {
+                                                    val elapsed = (now - singleFingerStartTime).coerceAtLeast(16L)
+                                                    val speed = (dist / (elapsed / 1000f)).toInt()
+                                                    val xFrac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    val yFrac = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    val zone = ProportionalScrollCalculator.describePadZone(xFrac, yFrac)
+                                                    liveDragInfo = "$zone • ${dist.toInt()} px • $speed px/s"
+                                                    if (zone != lastAnnouncedZone && (now - lastZoneSpeakMs) >= 400L) {
+                                                        lastAnnouncedZone = zone
+                                                        lastZoneSpeakMs = now
+                                                        viewModel.hapticAudioEngine.vibrateTick()
+                                                        viewModel.speak(zone)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     !change.pressed && change.previousPressed -> {
                                         activeTrails.getOrPut(idLong) { mutableListOf() }.add(pos)
@@ -280,11 +357,14 @@ fun GestureTestScreen(
                                                 delay(sensitivity.multiTapWindowMs + 25L)
                                                 val settled = engine.consumePendingTap(System.currentTimeMillis())
                                                 if (settled != null) {
-                                                    if (settled.gesture != null) {
-                                                        viewModel.reportTestGestureRecognized(
-                                                            settled.gesture,
-                                                            detailSuffix = "${settled.maxFingerCount} finger(s)"
-                                                        )
+                                                    val g = settled.gesture
+                                                    if (g != null) {
+                                                        val detail = when (g) {
+                                                            GestureType.SINGLE_TAP -> "1 finger • Single Tap"
+                                                            GestureType.DOUBLE_TAP -> "1 finger • Double Tap"
+                                                            else -> "${settled.maxFingerCount} finger(s)"
+                                                        }
+                                                        viewModel.reportTestGestureRecognized(g, detailSuffix = detail)
                                                     } else {
                                                         viewModel.reportTestGestureUnrecognized(
                                                             settled.maxFingerCount,
@@ -297,9 +377,15 @@ fun GestureTestScreen(
                                         }
                                         result.gesture != null -> {
                                             pendingTapRef.getAndSet(null)?.cancel()
+                                            val speed = (result.distancePx / (result.durationMs.coerceAtLeast(16L) / 1000f)).toInt()
+                                            val detail = if (result.distancePx > 12f) {
+                                                "${result.maxFingerCount} finger(s), ${result.directionLabel}, ${result.distancePx.toInt()} px, $speed px/s"
+                                            } else {
+                                                "${result.maxFingerCount} finger(s), ${result.directionLabel}"
+                                            }
                                             viewModel.reportTestGestureRecognized(
                                                 result.gesture,
-                                                detailSuffix = "${result.maxFingerCount} finger(s), ${result.directionLabel}"
+                                                detailSuffix = detail
                                             )
                                         }
                                         else -> {
@@ -313,6 +399,7 @@ fun GestureTestScreen(
                                     }
                                 }
                                 activeTrails.clear()
+                                singleFingerStart = null
                                 liveFingers = 0
                                 drawVersion++
                             }
@@ -366,7 +453,7 @@ fun GestureTestScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Lift all fingers after swiping or tapping to hear what was detected.",
+                        text = "Raw touch is active here: single tap is single tap, double tap is double tap, and dragging 1 finger explores zones.",
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)

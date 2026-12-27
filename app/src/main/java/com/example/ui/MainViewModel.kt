@@ -529,9 +529,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.ttsManager.speakBilingualTest()
     }
 
-    // ---- Gesture Test Mode ----
+    // ---- Gesture Test & Demo Practice Raw Touch Mode ----
     fun setGestureTestMode(enabled: Boolean) {
         container.setGestureTestMode(enabled)
+    }
+
+    fun enterPracticeMode(screenId: String) {
+        container.enterPracticeMode(screenId)
+    }
+
+    fun exitPracticeMode(screenId: String) {
+        container.exitPracticeMode(screenId)
     }
 
     fun reportTestGestureRecognized(gestureType: GestureType, detailSuffix: String = "") {

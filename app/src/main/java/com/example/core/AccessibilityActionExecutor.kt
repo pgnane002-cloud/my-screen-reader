@@ -20,6 +20,7 @@ import com.example.data.model.ReadingGranularity
 import com.example.data.model.StepKind
 import com.example.data.model.TouchRecordAction
 import com.example.service.ScreenReaderAccessibilityService
+import com.example.service.ScrollMotionSample
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -48,7 +49,8 @@ class AccessibilityActionExecutor(
 
     suspend fun executeBinding(
         binding: GestureBinding,
-        routines: List<AutomationRoutine>
+        routines: List<AutomationRoutine>,
+        scrollMotion: ScrollMotionSample? = null
     ) {
         if (binding.isCustomRoutine) {
             val routine = routines.find { it.id == binding.targetValue }
@@ -60,13 +62,14 @@ class AccessibilityActionExecutor(
             return
         }
         val action = BuiltInAction.fromId(binding.actionId) ?: BuiltInAction.NONE
-        executeBuiltIn(action, binding.targetValue, binding.targetLabel)
+        executeBuiltIn(action, binding.targetValue, binding.targetLabel, scrollMotion)
     }
 
     suspend fun executeBuiltIn(
         action: BuiltInAction,
         targetValue: String = "",
-        targetLabel: String = ""
+        targetLabel: String = "",
+        scrollMotion: ScrollMotionSample? = null
     ) {
         val service = ScreenReaderAccessibilityService.activeService.value
         hapticAudioEngine.vibrateGestureConfirmed()
@@ -84,8 +87,8 @@ class AccessibilityActionExecutor(
             BuiltInAction.PREVIOUS_ITEM -> requireService(service, null) { it.moveFocusPrevious() }
             BuiltInAction.FIRST_ITEM -> requireService(service, null) { it.moveFocusFirst() }
             BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
-            BuiltInAction.SCROLL_UP -> requireService(service, null) { it.scrollScreen(false) }
-            BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.scrollScreen(true) }
+            BuiltInAction.SCROLL_UP -> requireService(service, null) { it.scrollScreen(false, scrollMotion) }
+            BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.scrollScreen(true, scrollMotion) }
             BuiltInAction.ACTIVATE_ITEM -> requireService(service, null) { it.activateFocused() }
             BuiltInAction.LONG_PRESS_ITEM -> requireService(service, null) { it.longPressFocused() }
 

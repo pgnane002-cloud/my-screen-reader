@@ -80,6 +80,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     @Volatile
     private var currentFocusSettings: FocusSettings = FocusSettings()
 
+    @Volatile
+    private var practiceBypassActive: Boolean = false
+
     private val app: MyScreenReaderApp?
         get() = application as? MyScreenReaderApp
 
@@ -133,7 +136,30 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         return true
     }
 
+    fun setPracticeRawTouchBypass(active: Boolean) {
+        practiceBypassActive = active
+        try {
+            val info = serviceInfo ?: return
+            if (active) {
+                var newFlags = info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    newFlags = newFlags and AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES.inv()
+                }
+                if (newFlags != info.flags) {
+                    info.flags = newFlags
+                    serviceInfo = info
+                }
+            } else {
+                val restoreExplore = app?.container?.currentSpeechSettings?.value?.exploreByTouchEnabled ?: true
+                applyExploreByTouchFlag(restoreExplore)
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "practice raw touch mode", t, speak = false)
+        }
+    }
+
     fun applyExploreByTouchFlag(enabled: Boolean) {
+        if (practiceBypassActive) return
         try {
             val info = serviceInfo ?: return
             var newFlags = if (enabled) {
@@ -243,6 +269,10 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
 
         val container = app?.container ?: return
+        // Inside Gesture Practice or Demo Phone, never intercept or speak hover/focus events — the practice screen handles raw touch itself
+        if ((practiceBypassActive || container.isGestureTestMode.value) && pkg == packageName) {
+            return
+        }
         val settings = container.currentSpeechSettings.value
         if (!settings.exploreByTouchEnabled &&
             (event.eventType == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER ||
@@ -360,7 +390,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     @Deprecated("Deprecated in Java")
     override fun onGesture(gestureId: Int): Boolean {
         return try {
-            handleSystemGesture(gestureId)
+            handleSystemGesture(gestureId, motionSample = null)
         } catch (t: Throwable) {
             SafeErrorHandler.reportError(this, "gesture", t, "Sorry, that gesture failed.")
             false
@@ -370,7 +400,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     override fun onGesture(gestureEvent: AccessibilityGestureEvent): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (handleSystemGesture(gestureEvent.gestureId)) {
+                val motion = extractMotionSample(gestureEvent)
+                if (handleSystemGesture(gestureEvent.gestureId, motionSample = motion)) {
                     return true
                 }
             }
@@ -381,7 +412,28 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun handleSystemGesture(gestureId: Int): Boolean {
+    private fun extractMotionSample(gestureEvent: AccessibilityGestureEvent): ScrollMotionSample? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return runCatching {
+            val events = gestureEvent.motionEvents
+            if (events.size < 2) return null
+            val first = events.first()
+            val last = events.last()
+            val deltaY = last.y - first.y
+            val duration = (last.eventTime - first.eventTime).coerceAtLeast(16L)
+            ScrollMotionSample(deltaYPx = deltaY, durationMs = duration)
+        }.getOrNull()
+    }
+
+    private fun handleSystemGesture(
+        gestureId: Int,
+        motionSample: ScrollMotionSample?
+    ): Boolean {
+        val container = app?.container ?: return false
+        // Bypass system gesture conversion completely while user is inside Gesture Practice or Demo Phone
+        if (practiceBypassActive || container.isGestureTestMode.value) {
+            return false
+        }
         val now = System.currentTimeMillis()
         // Prevent double-triggering if both onGesture overloads fire for the same gesture
         if (gestureId == lastHandledGestureId && (now - lastHandledGestureAtMs) < 260L) {
@@ -390,19 +442,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         lastHandledGestureId = gestureId
         lastHandledGestureAtMs = now
 
-        val gestureType = mapSystemGestureId(gestureId)
-        val container = app?.container ?: return false
-        if (gestureType == null) {
-            if (container.isGestureTestMode.value) {
-                container.reportUnrecognizedTestGesture(
-                    fingerCount = 0,
-                    directionLabel = "unknown system gesture ($gestureId)",
-                    distancePx = 0f
-                )
-            }
-            return false
-        }
-        container.handleGesture(gestureType)
+        val gestureType = mapSystemGestureId(gestureId) ?: return false
+        container.handleGesture(gestureType, motionSample)
         return true
     }
 
@@ -824,12 +865,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun scrollScreen(forward: Boolean): Boolean {
+    fun scrollScreen(forward: Boolean, motionSample: ScrollMotionSample? = null): Boolean {
         return scrollAndFocus(
             forward = forward,
             filterMode = null,
             preferLastNew = false,
-            isAutoScroll = false
+            isAutoScroll = false,
+            motionSample = motionSample
         )
     }
 
@@ -837,7 +879,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         forward: Boolean,
         filterMode: NavigationMode?,
         preferLastNew: Boolean,
-        isAutoScroll: Boolean
+        isAutoScroll: Boolean,
+        motionSample: ScrollMotionSample? = null
     ): Boolean {
         if (activeScrollJob?.isActive == true) {
             return false
@@ -848,7 +891,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     forward = forward,
                     filterMode = filterMode,
                     preferLastNew = preferLastNew,
-                    isAutoScroll = isAutoScroll
+                    isAutoScroll = isAutoScroll,
+                    motionSample = motionSample
                 )
             } catch (t: Throwable) {
                 SafeErrorHandler.reportError(
@@ -866,7 +910,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         forward: Boolean,
         filterMode: NavigationMode?,
         preferLastNew: Boolean,
-        isAutoScroll: Boolean
+        isAutoScroll: Boolean,
+        motionSample: ScrollMotionSample? = null
     ) {
         val beforeStops = rebuildStops()
         val beforeKeys = beforeStops.map { stopIdentityKey(it) }.toSet()
@@ -883,39 +928,43 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             scrollBounds.set(0, 0, metrics.widthPixels, metrics.heightPixels)
         }
 
-        // Step 1: Try AccessibilityNodeInfo scroll action on nearest scrollable ancestor / largest scrollable area
         var afterStops = beforeStops
         var changed = false
-        if (targetNode != null) {
-            val performed = performNodeScrollAction(targetNode, forward)
-            if (performed) {
-                delay(260L)
-                afterStops = rebuildStops()
-                changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
-                if (!changed) {
-                    delay(220L)
-                    afterStops = rebuildStops()
-                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
-                }
-            }
-        }
 
-        // Step 2: If action failed or content did not visibly move, dispatch a real finger drag swipe (opposite direction)
-        if (!changed) {
-            val gestureOk = dispatchScrollSwipe(scrollBounds, forward)
+        if (!isAutoScroll) {
+            // Proportional scroll: NEVER jump a fixed full page with ACTION_SCROLL_FORWARD first.
+            // Dispatch a real drag stroke matching the finger's exact distance and speed.
+            val gestureOk = dispatchProportionalScrollSwipe(scrollBounds, forward, motionSample)
             if (gestureOk) {
-                delay(320L)
-                afterStops = rebuildStops()
+                afterStops = waitForScrollToSettle(beforeStops)
                 changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
-                if (!changed) {
-                    delay(220L)
-                    afterStops = rebuildStops()
+            }
+            // Fallback to accessibility scroll action ONLY if the system rejected dispatchGesture completely
+            if (!gestureOk && targetNode != null) {
+                val performed = performNodeScrollAction(targetNode, forward)
+                if (performed) {
+                    afterStops = waitForScrollToSettle(beforeStops)
+                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                }
+            }
+        } else {
+            // Auto-scroll when swiping past the last/first visible item in a list
+            if (targetNode != null) {
+                val performed = performNodeScrollAction(targetNode, forward)
+                if (performed) {
+                    afterStops = waitForScrollToSettle(beforeStops)
+                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                }
+            }
+            if (!changed) {
+                val gestureOk = dispatchProportionalScrollSwipe(scrollBounds, forward, motion = null)
+                if (gestureOk) {
+                    afterStops = waitForScrollToSettle(beforeStops)
                     changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
                 }
             }
         }
 
-        // Step 3: Announce result clearly
         if (!changed) {
             app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
             app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
@@ -963,8 +1012,30 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             stop = nextStop,
             boundary = false,
             directionEarcon = if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV,
-            spokenPrefix = if (forward) "Scrolled down" else "Scrolled up"
+            spokenPrefix = if (isAutoScroll) null else "Stopped at"
         )
+    }
+
+    /**
+     * Waits until scrolling/momentum settles so we speak the actual item where scrolling stopped.
+     */
+    private suspend fun waitForScrollToSettle(initialStops: List<FocusNodeTree.FocusStop>): List<FocusNodeTree.FocusStop> {
+        var previousSignature = initialStops.take(12).joinToString("|") { "${stopIdentityKey(it)}@${it.bounds.top}" }
+        var latest = initialStops
+        var stablePolls = 0
+        repeat(6) { attempt ->
+            delay(if (attempt == 0) 200L else 150L)
+            latest = rebuildStops()
+            val sig = latest.take(12).joinToString("|") { "${stopIdentityKey(it)}@${it.bounds.top}" }
+            if (sig == previousSignature && attempt >= 1) {
+                stablePolls++
+                if (stablePolls >= 1) return latest
+            } else {
+                stablePolls = 0
+            }
+            previousSignature = sig
+        }
+        return latest
     }
 
     private fun performNodeScrollAction(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
@@ -1099,7 +1170,11 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             cls.contains("webview")
     }
 
-    private suspend fun dispatchScrollSwipe(containerBounds: Rect, forward: Boolean): Boolean {
+    private suspend fun dispatchProportionalScrollSwipe(
+        containerBounds: Rect,
+        forward: Boolean,
+        motion: ScrollMotionSample?
+    ): Boolean {
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels.toFloat().coerceAtLeast(320f)
         val screenH = metrics.heightPixels.toFloat().coerceAtLeast(480f)
@@ -1113,24 +1188,26 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         val height = (bottom - top).coerceAtLeast(160f)
 
         val x = (left + width * 0.5f).coerceIn(screenW * 0.15f, screenW * 0.85f)
-        val inset = maxOf(height * 0.18f, 40f)
-        var startSafeTop = (top + inset).coerceIn(screenH * 0.12f, screenH * 0.82f)
-        var startSafeBottom = (bottom - inset).coerceIn(screenH * 0.18f, screenH * 0.86f)
+        val inset = maxOf(height * 0.12f, 32f)
+        var startSafeTop = (top + inset).coerceIn(screenH * 0.10f, screenH * 0.84f)
+        var startSafeBottom = (bottom - inset).coerceIn(screenH * 0.16f, screenH * 0.88f)
         if (startSafeBottom - startSafeTop < 120f) {
-            startSafeTop = screenH * 0.24f
-            startSafeBottom = screenH * 0.78f
+            startSafeTop = screenH * 0.22f
+            startSafeBottom = screenH * 0.80f
         }
 
-        // Scroll forward (down to reveal next items below) => drag finger UP
-        // Scroll backward (up to reveal previous items above) => drag finger DOWN
-        val startY = if (forward) startSafeBottom else startSafeTop
-        val endY = if (forward) startSafeTop else startSafeBottom
+        val plan = ProportionalScrollCalculator.planStroke(
+            safeTop = startSafeTop,
+            safeBottom = startSafeBottom,
+            forward = forward,
+            motion = motion
+        )
 
         val path = Path().apply {
-            moveTo(x, startY)
-            lineTo(x, endY)
+            moveTo(x, plan.startY)
+            lineTo(x, plan.endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 360L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, plan.durationMs)
         return dispatchStroke(stroke)
     }
 
