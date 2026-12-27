@@ -7,6 +7,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -14,6 +15,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.MyScreenReaderApp
+import com.example.core.SafeErrorHandler
 import com.example.data.model.EarconType
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureType
@@ -70,7 +72,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastHandledGestureAtMs: Long = 0L
     private var textUnitIndex: Int = -1
     private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + SafeErrorHandler.coroutineHandler("screen reader")
+    )
     private var activeScrollJob: Job? = null
 
     @Volatile
@@ -81,60 +85,125 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        SafeErrorHandler.install(this)
         _activeService.value = this
         _isRunning.value = true
-        app?.container?.let { container ->
-            currentFocusSettings = container.currentFocusSettings.value
-            applyExploreByTouchFlag(container.currentSpeechSettings.value.exploreByTouchEnabled)
-            container.sensorGestureDetector.start()
-            container.earconSoundEngine.play(EarconType.WINDOW_OPENED)
-            container.ttsManager.speak(
-                "MyScreenReader is now active and ready to read your screen.",
-                delayMs = beforeSpeechDelayMs()
+        try {
+            KeepAliveForegroundService.start(this)
+            app?.container?.let { container ->
+                currentFocusSettings = container.currentFocusSettings.value
+                applyExploreByTouchFlag(container.currentSpeechSettings.value.exploreByTouchEnabled)
+                runCatching { container.sensorGestureDetector.start() }
+                runCatching { container.earconSoundEngine.play(EarconType.WINDOW_OPENED) }
+                container.ttsManager.speak(
+                    "MyScreenReader is now active and ready to read your screen.",
+                    delayMs = beforeSpeechDelayMs()
+                )
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(
+                this,
+                "screen reader startup",
+                t,
+                "MyScreenReader had a startup problem, but it is still running."
             )
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        try {
+            KeepAliveForegroundService.start(this)
+            KeepAliveForegroundService.scheduleRestart(this, delayMs = 1_000L)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "task removal", t, speak = false)
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        try {
+            if (KeepAliveForegroundService.isAccessibilityServiceEnabled(this)) {
+                KeepAliveForegroundService.scheduleRestart(this, delayMs = 1_500L)
+            } else {
+                KeepAliveForegroundService.stop(this)
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "service unbind", t, speak = false)
+        }
+        return true
+    }
+
     fun applyExploreByTouchFlag(enabled: Boolean) {
-        val info = serviceInfo ?: return
-        var newFlags = if (enabled) {
-            info.flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
-        } else {
-            info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
-        }
-        // CRITICAL: Required on Android 11+ (API 30) so the system delivers 2-, 3-, and 4-finger gestures
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            newFlags = newFlags or AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES
-        }
-        if (newFlags != info.flags) {
-            info.flags = newFlags
-            serviceInfo = info
+        try {
+            val info = serviceInfo ?: return
+            var newFlags = if (enabled) {
+                info.flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+            } else {
+                info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+            }
+            // CRITICAL: Required on Android 11+ (API 30) so the system delivers 2-, 3-, and 4-finger gestures
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                newFlags = newFlags or AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES
+            }
+            if (newFlags != info.flags) {
+                info.flags = newFlags
+                serviceInfo = info
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "touch settings", t, speak = false)
         }
     }
 
     fun applyFocusSettings(settings: FocusSettings) {
-        currentFocusSettings = settings
-        refreshScreenOverviewStops()
+        runCatching {
+            currentFocusSettings = settings
+            refreshScreenOverviewStops()
+        }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        activeScrollJob?.cancel()
-        serviceScope.cancel()
-        _activeService.value = null
-        _isRunning.value = false
-        app?.container?.sensorGestureDetector?.stop()
-        lastFocusedNode = null
-        lastFocusedStop = null
-        lastFocusedBounds.setEmpty()
+        try {
+            val stillEnabled = KeepAliveForegroundService.isAccessibilityServiceEnabled(this)
+            activeScrollJob?.cancel()
+            serviceScope.cancel()
+            _activeService.value = null
+            _isRunning.value = false
+            runCatching { app?.container?.sensorGestureDetector?.stop() }
+            lastFocusedNode = null
+            lastFocusedStop = null
+            lastFocusedBounds.setEmpty()
+            if (stillEnabled) {
+                KeepAliveForegroundService.scheduleRestart(this, delayMs = 1_500L)
+                SafeErrorHandler.speakSafely(this, "MyScreenReader stopped and is restarting.")
+            } else {
+                KeepAliveForegroundService.stop(this)
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "service stop", t, speak = false)
+        } finally {
+            super.onDestroy()
+        }
     }
 
     override fun onInterrupt() {
-        app?.container?.ttsManager?.stop()
+        runCatching { app?.container?.ttsManager?.stop() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
+        try {
+            handleAccessibilityEventInternal(event)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(
+                this,
+                "screen reading",
+                t,
+                "Sorry, could not read that item, but MyScreenReader is still running."
+            )
+        }
+    }
+
+    private fun handleAccessibilityEventInternal(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isNotEmpty()) {
             _currentAppPackage.value = pkg
@@ -290,16 +359,26 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     @Deprecated("Deprecated in Java")
     override fun onGesture(gestureId: Int): Boolean {
-        return handleSystemGesture(gestureId)
+        return try {
+            handleSystemGesture(gestureId)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "gesture", t, "Sorry, that gesture failed.")
+            false
+        }
     }
 
     override fun onGesture(gestureEvent: AccessibilityGestureEvent): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (handleSystemGesture(gestureEvent.gestureId)) {
-                return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (handleSystemGesture(gestureEvent.gestureId)) {
+                    return true
+                }
             }
+            super.onGesture(gestureEvent)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "gesture", t, "Sorry, that gesture failed.")
+            false
         }
-        return super.onGesture(gestureEvent)
     }
 
     private fun handleSystemGesture(gestureId: Int): Boolean {
@@ -505,11 +584,16 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     // ---- Unified Swipe Navigation ----
     private fun rebuildStops(): List<FocusNodeTree.FocusStop> {
-        val root = rootInActiveWindow ?: return emptyList()
-        val stops = FocusNodeTree.buildStops(root, currentFocusSettings)
-        cachedStops = stops
-        _screenOverviewStops.value = stops.map { it.toSummary() }
-        return stops
+        return try {
+            val root = rootInActiveWindow ?: return emptyList()
+            val stops = FocusNodeTree.buildStops(root, currentFocusSettings)
+            cachedStops = stops
+            _screenOverviewStops.value = stops.map { it.toSummary() }
+            stops
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "screen scan", t, speak = false)
+            emptyList()
+        }
     }
 
     fun moveFocusNext() {
@@ -719,15 +803,25 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun activateFocused(): Boolean {
-        val node = findCurrentNode() ?: return false
-        app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return try {
+            val node = findCurrentNode() ?: return false
+            app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "button click", t, "Sorry, could not tap that item.")
+            false
+        }
     }
 
     fun longPressFocused(): Boolean {
-        val node = findCurrentNode() ?: return false
-        app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
-        return node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+        return try {
+            val node = findCurrentNode() ?: return false
+            app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
+            node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "long press", t, "Sorry, could not long press that item.")
+            false
+        }
     }
 
     fun scrollScreen(forward: Boolean): Boolean {
@@ -749,12 +843,21 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             return false
         }
         activeScrollJob = serviceScope.launch {
-            performSmartScroll(
-                forward = forward,
-                filterMode = filterMode,
-                preferLastNew = preferLastNew,
-                isAutoScroll = isAutoScroll
-            )
+            try {
+                performSmartScroll(
+                    forward = forward,
+                    filterMode = filterMode,
+                    preferLastNew = preferLastNew,
+                    isAutoScroll = isAutoScroll
+                )
+            } catch (t: Throwable) {
+                SafeErrorHandler.reportError(
+                    this@ScreenReaderAccessibilityService,
+                    "scrolling",
+                    t,
+                    "Sorry, could not scroll this screen."
+                )
+            }
         }
         return true
     }

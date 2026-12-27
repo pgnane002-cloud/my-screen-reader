@@ -25,7 +25,9 @@ import java.util.UUID
 class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + SafeErrorHandler.coroutineHandler("speech voice")
+    )
     private var tts: TextToSpeech? = null
     private var isReady = false
     private var currentSettings = SpeechSettings()
@@ -71,10 +73,17 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         } else {
             "Switching speech engine..."
         }
-        tts = if (enginePackage.isBlank()) {
-            TextToSpeech(appContext, this)
-        } else {
-            TextToSpeech(appContext, this, enginePackage)
+        try {
+            tts = if (enginePackage.isBlank()) {
+                TextToSpeech(appContext, this)
+            } else {
+                TextToSpeech(appContext, this, enginePackage)
+            }
+        } catch (t: Throwable) {
+            tts = null
+            isReady = false
+            _engineStatus.value = "Speech engine unavailable right now."
+            SafeErrorHandler.reportError(appContext, "speech voice", t, speak = false)
         }
     }
 
@@ -238,8 +247,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             }
         }
 
-        engine.setSpeechRate(settings.speechRate.coerceIn(0.4f, 2.5f))
-        engine.setPitch(settings.speechPitch.coerceIn(0.5f, 2.0f))
+        runCatching { engine.setSpeechRate(settings.speechRate.coerceIn(0.4f, 2.5f)) }
+        runCatching { engine.setPitch(settings.speechPitch.coerceIn(0.5f, 2.0f)) }
     }
 
     fun speak(
@@ -275,7 +284,16 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 utteranceCallbacks[id] = onDone
             }
         }
-        engine.speak(cleaned, queueMode, params, id)
+        try {
+            engine.speak(cleaned, queueMode, params, id)
+        } catch (t: Throwable) {
+            _isSpeaking.value = false
+            if (onDone != null) {
+                synchronized(utteranceCallbacks) { utteranceCallbacks.remove(id) }
+                onDone()
+            }
+            SafeErrorHandler.reportError(appContext, "speech voice", t, speak = false)
+        }
     }
 
     private fun dispatchUtteranceDone(utteranceId: String?) {
@@ -427,7 +445,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         synchronized(utteranceCallbacks) {
             utteranceCallbacks.clear()
         }
-        tts?.stop()
+        runCatching { tts?.stop() }
         _isSpeaking.value = false
     }
 
@@ -435,8 +453,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         synchronized(utteranceCallbacks) {
             utteranceCallbacks.clear()
         }
-        tts?.stop()
-        tts?.shutdown()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
         tts = null
         isReady = false
     }

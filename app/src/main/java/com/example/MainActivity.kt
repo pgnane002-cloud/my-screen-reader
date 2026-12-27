@@ -42,8 +42,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val app = application as? MyScreenReaderApp
-        if (viewModel.speechSettings.value.motionGesturesEnabled) {
-            app?.container?.sensorGestureDetector?.start()
+        runCatching {
+            if (com.example.service.KeepAliveForegroundService.isAccessibilityServiceEnabled(this) ||
+                viewModel.isServiceRunning.value
+            ) {
+                com.example.service.KeepAliveForegroundService.start(this)
+            }
+        }
+        runCatching {
+            if (viewModel.speechSettings.value.motionGesturesEnabled) {
+                app?.container?.sensorGestureDetector?.start()
+            }
         }
     }
 
@@ -51,8 +60,10 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         val app = application as? MyScreenReaderApp
         // Keep sensor running only while AccessibilityService is active when app is backgrounded
-        if (!viewModel.isServiceRunning.value) {
-            app?.container?.sensorGestureDetector?.stop()
+        runCatching {
+            if (!viewModel.isServiceRunning.value) {
+                app?.container?.sensorGestureDetector?.stop()
+            }
         }
     }
 

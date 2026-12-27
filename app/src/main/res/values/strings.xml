@@ -57,4 +57,10 @@
 
     <!-- Permissions -->
     <string name="permissions_title">Permissions &amp; Limits</string>
+
+    <!-- Foreground Keep-Alive Notification -->
+    <string name="keep_alive_channel_name">Screen Reader Running</string>
+    <string name="keep_alive_channel_desc">Keeps MyScreenReader active in the background when recent apps are cleared.</string>
+    <string name="keep_alive_notification_title">MyScreenReader is active</string>
+    <string name="keep_alive_notification_text">Keeping screen reader running. Tap to open.</string>
 </resources>

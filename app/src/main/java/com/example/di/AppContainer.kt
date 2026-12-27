@@ -46,7 +46,9 @@ data class TestGestureReport(
 class AppContainer(context: Context) {
 
     private val appContext = context.applicationContext
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + com.example.core.SafeErrorHandler.coroutineHandler("app tasks")
+    )
 
     val preferencesRepository = PreferencesRepository(appContext)
     val deviceInfoProvider = DeviceInfoProvider(appContext)
@@ -251,16 +253,34 @@ class AppContainer(context: Context) {
     }
 
     fun handleGesture(gestureType: GestureType) {
-        if (_isGestureTestMode.value) {
-            reportRecognizedTestGesture(gestureType, detailSuffix = "via system gesture")
-            return
-        }
-        val binding = resolveEffectiveBinding(gestureType)
-        if (!binding.isCustomRoutine && binding.actionId == BuiltInAction.NONE.id) {
-            return
-        }
-        appScope.launch {
-            actionExecutor.executeBinding(binding, _currentRoutines.value)
+        try {
+            if (_isGestureTestMode.value) {
+                reportRecognizedTestGesture(gestureType, detailSuffix = "via system gesture")
+                return
+            }
+            val binding = resolveEffectiveBinding(gestureType)
+            if (!binding.isCustomRoutine && binding.actionId == BuiltInAction.NONE.id) {
+                return
+            }
+            appScope.launch {
+                try {
+                    actionExecutor.executeBinding(binding, _currentRoutines.value)
+                } catch (t: Throwable) {
+                    com.example.core.SafeErrorHandler.reportError(
+                        appContext,
+                        "gesture action",
+                        t,
+                        "Sorry, that gesture action failed, but MyScreenReader is still running."
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            com.example.core.SafeErrorHandler.reportError(
+                appContext,
+                "gesture handling",
+                t,
+                "Sorry, could not handle that gesture."
+            )
         }
     }
 }
