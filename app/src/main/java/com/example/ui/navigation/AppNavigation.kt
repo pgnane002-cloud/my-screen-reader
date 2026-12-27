@@ -50,6 +50,8 @@ import com.example.ui.GranthaViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
+import com.example.ui.screens.CommunityEntryScreen
+import com.example.ui.screens.DemoPhoneScreen
 import com.example.ui.screens.FocusDetailScreen
 import com.example.ui.screens.GestureTestScreen
 import com.example.ui.screens.GesturesScreen
@@ -78,6 +80,8 @@ object Routes {
     const val GESTURE_TEST = "gesture_test"
     const val GRANTHA_PREVIEW = "grantha_preview"
     const val GRANTHA_READER = "grantha_reader"
+    const val DEMO_PHONE = "demo_phone"
+    const val COMMUNITY = "community"
 }
 
 private val secondaryRoutes = setOf(
@@ -88,7 +92,9 @@ private val secondaryRoutes = setOf(
     Routes.SCREEN_OVERVIEW,
     Routes.GESTURE_TEST,
     Routes.GRANTHA_PREVIEW,
-    Routes.GRANTHA_READER
+    Routes.GRANTHA_READER,
+    Routes.DEMO_PHONE,
+    Routes.COMMUNITY
 )
 
 private data class NavTab(
@@ -238,7 +244,9 @@ fun AppNavigation(viewModel: MainViewModel) {
                                         navigateTab(Routes.CAMERA)
                                     },
                                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
-                                    onOpenGestures = { navigateTab(Routes.GESTURES) }
+                                    onOpenGestures = { navigateTab(Routes.GESTURES) },
+                                    onOpenDemoPhone = { navController.navigate(Routes.DEMO_PHONE) },
+                                    onOpenCommunity = { navController.navigate(Routes.COMMUNITY) }
                                 )
                             }
                         }
@@ -346,6 +354,22 @@ fun AppNavigation(viewModel: MainViewModel) {
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() }
                             )
+                        }
+                        composable(Routes.DEMO_PHONE) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                DemoPhoneScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.COMMUNITY) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                CommunityEntryScreen(
+                                    mainViewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
                         }
                     }
                 }

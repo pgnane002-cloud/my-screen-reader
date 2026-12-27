@@ -21,10 +21,12 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -56,6 +58,8 @@ fun HomeScreen(
     onOpenCameraMode: (CameraExploreMode) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenGestures: () -> Unit,
+    onOpenDemoPhone: () -> Unit = {},
+    onOpenCommunity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -164,6 +168,30 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.secondary
                 )
             }
+        }
+
+        item { SectionHeading("Guided Start & People") }
+
+        item {
+            AccessibleActionCard(
+                title = "Tutorial & Demo Phone",
+                subtitle = "Practice gestures safely and record a work to save when you confirm.",
+                icon = Icons.Rounded.School,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenDemoPhone,
+                testTag = "home_open_demo_phone"
+            )
+        }
+
+        item {
+            AccessibleActionCard(
+                title = "Community",
+                subtitle = "Find real members, accept requests, message, voice call, and video share.",
+                icon = Icons.Rounded.Groups,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                onClick = onOpenCommunity,
+                testTag = "home_open_community"
+            )
         }
 
         item { SectionHeading("Camera Tactile Modes") }

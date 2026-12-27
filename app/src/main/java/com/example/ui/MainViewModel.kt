@@ -293,13 +293,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.ttsManager.speak("Recording cancelled.")
     }
 
-    fun saveStepRoutine(name: String, steps: List<RoutineStep>) {
+    fun saveStepRoutine(
+        name: String,
+        steps: List<RoutineStep>,
+        explicitId: String? = null
+    ): String? {
         if (steps.isEmpty()) {
             _feedbackMessage.tryEmit("Add at least one step before saving.")
-            return
+            return null
         }
+        val finalId = explicitId ?: "rt_${System.currentTimeMillis()}"
         val routine = AutomationRoutine(
-            id = "rt_${System.currentTimeMillis()}",
+            id = finalId,
             name = name.trim().ifBlank { "My Step Routine" },
             isRecorded = false,
             steps = steps
@@ -310,6 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _feedbackMessage.tryEmit(msg)
             container.ttsManager.speak(msg)
         }
+        return finalId
     }
 
     fun deleteRoutine(routineId: String) {

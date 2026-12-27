@@ -1,0 +1,317 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Helpers ----
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function nonEmptyStr(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function boundedStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function pairIdOf(a, b) {
+      return (a < b) ? (a + '_' + b) : (b + '_' + a);
+    }
+
+    function isBlockedEitherWay(a, b) {
+      return exists(/databases/$(database)/documents/blocks/$(a + '_' + b))
+          || exists(/databases/$(database)/documents/blocks/$(b + '_' + a));
+    }
+
+    function isAcceptedConnection(pairId) {
+      return exists(/databases/$(database)/documents/connections/$(pairId))
+          && get(/databases/$(database)/documents/connections/$(pairId)).data.status == 'accepted';
+    }
+
+    // ---- Validators ----
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'displayNameLower', 'visibility', 'bio', 'language', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['uid', 'displayName', 'displayNameLower', 'visibility', 'bio', 'language', 'createdAt', 'updatedAt'])
+          && data.uid == uid
+          && nonEmptyStr(data.displayName, 60)
+          && nonEmptyStr(data.displayNameLower, 60)
+          && (data.visibility == 'visible' || data.visibility == 'hidden')
+          && boundedStr(data.bio, 200)
+          && boundedStr(data.language, 16)
+          && isValidTimestamp(data.createdAt)
+          && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRequest(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'fromName', 'toName', 'memberUids', 'status', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['fromUid', 'toUid', 'fromName', 'toName', 'memberUids', 'status', 'createdAt', 'updatedAt'])
+          && nonEmptyStr(data.fromUid, 128)
+          && nonEmptyStr(data.toUid, 128)
+          && data.fromUid != data.toUid
+          && nonEmptyStr(data.fromName, 60)
+          && nonEmptyStr(data.toName, 60)
+          && data.memberUids is list
+          && data.memberUids.size() == 2
+          && (data.fromUid in data.memberUids)
+          && (data.toUid in data.memberUids)
+          && (data.status == 'pending' || data.status == 'accepted' || data.status == 'rejected' || data.status == 'cancelled')
+          && isValidTimestamp(data.createdAt)
+          && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidConnection(data) {
+      return data.keys().hasAll(['userAUid', 'userBUid', 'userAName', 'userBName', 'memberUids', 'status', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['userAUid', 'userBUid', 'userAName', 'userBName', 'memberUids', 'status', 'createdAt', 'updatedAt'])
+          && nonEmptyStr(data.userAUid, 128)
+          && nonEmptyStr(data.userBUid, 128)
+          && data.userAUid < data.userBUid
+          && nonEmptyStr(data.userAName, 60)
+          && nonEmptyStr(data.userBName, 60)
+          && data.memberUids is list
+          && data.memberUids.size() == 2
+          && (data.userAUid in data.memberUids)
+          && (data.userBUid in data.memberUids)
+          && (data.status == 'accepted' || data.status == 'blocked')
+          && isValidTimestamp(data.createdAt)
+          && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBlock(data) {
+      return data.keys().hasAll(['blockerUid', 'blockedUid', 'reason', 'createdAt'])
+          && data.keys().hasOnly(['blockerUid', 'blockedUid', 'reason', 'createdAt'])
+          && nonEmptyStr(data.blockerUid, 128)
+          && nonEmptyStr(data.blockedUid, 128)
+          && data.blockerUid != data.blockedUid
+          && boundedStr(data.reason, 200)
+          && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['reporterUid', 'reportedUid', 'reason', 'details', 'createdAt'])
+          && data.keys().hasOnly(['reporterUid', 'reportedUid', 'reason', 'details', 'createdAt'])
+          && nonEmptyStr(data.reporterUid, 128)
+          && nonEmptyStr(data.reportedUid, 128)
+          && data.reporterUid != data.reportedUid
+          && nonEmptyStr(data.reason, 80)
+          && boundedStr(data.details, 400)
+          && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderUid', 'recipientUid', 'memberUids', 'type', 'text', 'createdAt'])
+          && data.keys().hasOnly(['senderUid', 'recipientUid', 'memberUids', 'type', 'text', 'audioBase64', 'durationMs', 'createdAt'])
+          && nonEmptyStr(data.senderUid, 128)
+          && nonEmptyStr(data.recipientUid, 128)
+          && data.senderUid != data.recipientUid
+          && data.memberUids is list
+          && data.memberUids.size() == 2
+          && (data.senderUid in data.memberUids)
+          && (data.recipientUid in data.memberUids)
+          && (data.type == 'text' || data.type == 'voice')
+          && boundedStr(data.text, 2000)
+          && (data.type == 'voice' || data.text.size() > 0)
+          && (!('audioBase64' in data) || boundedStr(data.audioBase64, 120000))
+          && (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 120000))
+          && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCall(data) {
+      return data.keys().hasAll(['pairId', 'callerUid', 'calleeUid', 'callerName', 'calleeName', 'memberUids', 'callType', 'status', 'cameraOn', 'micMuted', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['pairId', 'callerUid', 'calleeUid', 'callerName', 'calleeName', 'memberUids', 'callType', 'status', 'cameraOn', 'micMuted', 'createdAt', 'updatedAt'])
+          && nonEmptyStr(data.callerUid, 128)
+          && nonEmptyStr(data.calleeUid, 128)
+          && data.callerUid != data.calleeUid
+          && data.pairId == pairIdOf(data.callerUid, data.calleeUid)
+          && nonEmptyStr(data.callerName, 60)
+          && nonEmptyStr(data.calleeName, 60)
+          && data.memberUids is list
+          && data.memberUids.size() == 2
+          && (data.callerUid in data.memberUids)
+          && (data.calleeUid in data.memberUids)
+          && (data.callType == 'voice' || data.callType == 'video')
+          && (data.status == 'ringing' || data.status == 'accepted' || data.status == 'rejected' || data.status == 'ended')
+          && data.cameraOn is bool
+          && data.micMuted is bool
+          && isValidTimestamp(data.createdAt)
+          && isValidTimestamp(data.updatedAt);
+    }
+
+    function hasIncomingAcceptedRequest(otherUid, myUid) {
+      let reqPath = /databases/$(database)/documents/contact_requests/$(otherUid + '_' + myUid);
+      return existsAfter(reqPath) && getAfter(reqPath).data.status == 'accepted'
+          && getAfter(reqPath).data.fromUid == otherUid
+          && getAfter(reqPath).data.toUid == myUid;
+    }
+
+    // ---- Community Profiles (No email/phone/PII) ----
+    match /community_profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid)
+                 && (isOwner(uid) || existing().visibility == 'visible');
+      allow list: if isSignedIn()
+                  && (existing().visibility == 'visible' || existing().uid == request.auth.uid);
+      allow create: if isOwner(uid) && isValidId(uid)
+                    && isValidProfile(incoming(), uid);
+      allow update: if isOwner(uid) && isValidId(uid)
+                    && isValidProfile(incoming(), uid)
+                    && incoming().uid == existing().uid
+                    && incoming().createdAt == existing().createdAt
+                    && incoming().diff(existing()).affectedKeys().hasOnly([
+                      'displayName', 'displayNameLower', 'visibility', 'bio', 'language', 'updatedAt'
+                    ]);
+      allow delete: if isOwner(uid) && isValidId(uid);
+    }
+
+    // ---- Contact Requests ----
+    match /contact_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId)
+                 && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn()
+                  && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn() && isValidId(requestId)
+                    && isValidRequest(incoming())
+                    && incoming().fromUid == request.auth.uid
+                    && requestId == (incoming().fromUid + '_' + incoming().toUid)
+                    && incoming().status == 'pending'
+                    && !isBlockedEitherWay(incoming().fromUid, incoming().toUid);
+      allow update: if isSignedIn() && isValidId(requestId)
+                    && isValidRequest(incoming())
+                    && (request.auth.uid in existing().memberUids)
+                    && incoming().fromUid == existing().fromUid
+                    && incoming().toUid == existing().toUid
+                    && incoming().memberUids == existing().memberUids
+                    && incoming().createdAt == existing().createdAt
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                    && (
+                      (request.auth.uid == existing().toUid && existing().status == 'pending' && (incoming().status == 'accepted' || incoming().status == 'rejected'))
+                      || (request.auth.uid == existing().fromUid && existing().status == 'pending' && incoming().status == 'cancelled')
+                      || (request.auth.uid == existing().fromUid && (existing().status == 'rejected' || existing().status == 'cancelled') && incoming().status == 'pending' && !isBlockedEitherWay(existing().fromUid, existing().toUid))
+                    );
+      allow delete: if isSignedIn() && isValidId(requestId)
+                    && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // ---- Accepted Mutual Connections ----
+    match /connections/{pairId} {
+      allow get: if isSignedIn() && isValidId(pairId)
+                 && (existing().userAUid == request.auth.uid || existing().userBUid == request.auth.uid);
+      allow list: if isSignedIn()
+                  && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn() && isValidId(pairId)
+                    && isValidConnection(incoming())
+                    && pairId == (incoming().userAUid + '_' + incoming().userBUid)
+                    && (request.auth.uid in incoming().memberUids)
+                    && incoming().status == 'accepted'
+                    && !isBlockedEitherWay(incoming().userAUid, incoming().userBUid)
+                    && (
+                      (request.auth.uid == incoming().userAUid && hasIncomingAcceptedRequest(incoming().userBUid, incoming().userAUid))
+                      || (request.auth.uid == incoming().userBUid && hasIncomingAcceptedRequest(incoming().userAUid, incoming().userBUid))
+                    );
+      allow update: if isSignedIn() && isValidId(pairId)
+                    && isValidConnection(incoming())
+                    && (request.auth.uid in existing().memberUids)
+                    && incoming().userAUid == existing().userAUid
+                    && incoming().userBUid == existing().userBUid
+                    && incoming().memberUids == existing().memberUids
+                    && incoming().createdAt == existing().createdAt
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                    && incoming().status == 'blocked';
+      allow delete: if isSignedIn() && isValidId(pairId)
+                    && (request.auth.uid in existing().memberUids);
+    }
+
+    // ---- Blocks ----
+    match /blocks/{blockId} {
+      allow get: if isSignedIn() && isValidId(blockId)
+                 && (existing().blockerUid == request.auth.uid || existing().blockedUid == request.auth.uid);
+      allow list: if isSignedIn() && existing().blockerUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(blockId)
+                    && isValidBlock(incoming())
+                    && incoming().blockerUid == request.auth.uid
+                    && blockId == (incoming().blockerUid + '_' + incoming().blockedUid);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(blockId)
+                    && existing().blockerUid == request.auth.uid;
+    }
+
+    // ---- Reports ----
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().reporterUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(reportId)
+                    && isValidReport(incoming())
+                    && incoming().reporterUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---- Conversations & Messages (Strictly Accepted Contacts Only) ----
+    match /conversations/{pairId}/messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(pairId) && isValidId(messageId)
+                 && (request.auth.uid in existing().memberUids)
+                 && isAcceptedConnection(pairId);
+      allow list: if isSignedIn() && isValidId(pairId)
+                  && (request.auth.uid in existing().memberUids)
+                  && isAcceptedConnection(pairId);
+      allow create: if isSignedIn() && isValidId(pairId) && isValidId(messageId)
+                    && isValidMessage(incoming())
+                    && incoming().senderUid == request.auth.uid
+                    && pairId == pairIdOf(incoming().senderUid, incoming().recipientUid)
+                    && isAcceptedConnection(pairId)
+                    && !isBlockedEitherWay(incoming().senderUid, incoming().recipientUid);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(pairId) && isValidId(messageId)
+                    && existing().senderUid == request.auth.uid;
+    }
+
+    // ---- In-App Call Signaling (Strictly Accepted Contacts Only) ----
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId)
+                 && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn()
+                  && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn() && isValidId(callId)
+                    && isValidCall(incoming())
+                    && incoming().callerUid == request.auth.uid
+                    && incoming().status == 'ringing'
+                    && isAcceptedConnection(incoming().pairId)
+                    && !isBlockedEitherWay(incoming().callerUid, incoming().calleeUid);
+      allow update: if isSignedIn() && isValidId(callId)
+                    && isValidCall(incoming())
+                    && (request.auth.uid in existing().memberUids)
+                    && incoming().pairId == existing().pairId
+                    && incoming().callerUid == existing().callerUid
+                    && incoming().calleeUid == existing().calleeUid
+                    && incoming().memberUids == existing().memberUids
+                    && incoming().callType == existing().callType
+                    && incoming().createdAt == existing().createdAt
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cameraOn', 'micMuted', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(callId)
+                    && (request.auth.uid in existing().memberUids);
+    }
+
+    // ---- Default Deny ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

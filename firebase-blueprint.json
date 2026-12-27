@@ -1,0 +1,116 @@
+{
+  "databaseId": "ai-studio-android-myscreen-d38e6b7b-ddf5-4a63-a05c-b374a761caaa",
+  "entities": {
+    "CommunityProfile": {
+      "title": "CommunityProfile",
+      "description": "Public/hidden member profile for Community discovery. Contains no email, phone, or private PII.",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "displayNameLower": { "type": "string", "maxLength": 60 },
+        "visibility": { "type": "string", "enum": ["visible", "hidden"] },
+        "bio": { "type": "string", "maxLength": 200 },
+        "language": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "displayName", "displayNameLower", "visibility", "bio", "language", "createdAt", "updatedAt"]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "Connection request between two members. Must be accepted before messaging or calling.",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "toUid": { "type": "string" },
+        "fromName": { "type": "string", "maxLength": 60 },
+        "toName": { "type": "string", "maxLength": 60 },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "cancelled"] },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["fromUid", "toUid", "fromName", "toName", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "Connection": {
+      "title": "Connection",
+      "description": "Accepted mutual connection required by security rules before any chat or call.",
+      "properties": {
+        "userAUid": { "type": "string" },
+        "userBUid": { "type": "string" },
+        "userAName": { "type": "string", "maxLength": 60 },
+        "userBName": { "type": "string", "maxLength": 60 },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["accepted", "blocked"] },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["userAUid", "userBUid", "userAName", "userBName", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "BlockEntry": {
+      "title": "BlockEntry",
+      "description": "Records that blockerUid blocked blockedUid.",
+      "properties": {
+        "blockerUid": { "type": "string" },
+        "blockedUid": { "type": "string" },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["blockerUid", "blockedUid", "reason", "createdAt"]
+    },
+    "ReportEntry": {
+      "title": "ReportEntry",
+      "description": "Safety report filed by a member against another member.",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reportedUid": { "type": "string" },
+        "reason": { "type": "string", "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["reporterUid", "reportedUid", "reason", "details", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Text or short voice note inside an accepted connection conversation.",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["text", "voice"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "audioBase64": { "type": "string", "maxLength": 120000 },
+        "durationMs": { "type": "integer", "max": 120000 },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["senderUid", "recipientUid", "memberUids", "type", "text", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "In-app voice/video call signaling state between accepted members.",
+      "properties": {
+        "pairId": { "type": "string" },
+        "callerUid": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "callerName": { "type": "string", "maxLength": 60 },
+        "calleeName": { "type": "string", "maxLength": 60 },
+        "memberUids": { "type": "array" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended"] },
+        "cameraOn": { "type": "boolean" },
+        "micMuted": { "type": "boolean" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["pairId", "callerUid", "calleeUid", "callerName", "calleeName", "memberUids", "callType", "status", "cameraOn", "micMuted", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/community_profiles/{uid}": { "schema": "CommunityProfile" },
+    "/contact_requests/{requestId}": { "schema": "ContactRequest" },
+    "/connections/{pairId}": { "schema": "Connection" },
+    "/blocks/{blockId}": { "schema": "BlockEntry" },
+    "/reports/{reportId}": { "schema": "ReportEntry" },
+    "/conversations/{pairId}/messages/{messageId}": { "schema": "ChatMessage" },
+    "/calls/{callId}": { "schema": "CallSession" }
+  }
+}
