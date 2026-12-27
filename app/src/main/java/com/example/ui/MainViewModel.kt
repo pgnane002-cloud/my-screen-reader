@@ -200,18 +200,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveVoiceCommand(command: VoiceCommandBinding) {
+    fun voiceCommandActionLabel(vc: VoiceCommandBinding): String {
+        return when {
+            vc.isGesture -> {
+                val gestureName = GestureType.fromId(vc.targetValue)?.displayName ?: vc.targetLabel.ifBlank { "Gesture" }
+                "Gesture: $gestureName"
+            }
+            vc.isCustomRoutine -> "Routine: ${vc.targetLabel}"
+            else -> {
+                val builtIn = BuiltInAction.fromId(vc.actionId) ?: BuiltInAction.NONE
+                when {
+                    builtIn == BuiltInAction.OPEN_APP && vc.targetLabel.isNotBlank() -> {
+                        val cleanApp = vc.targetLabel.removePrefix("${builtIn.displayName}:").trim()
+                        "Open app: $cleanApp"
+                    }
+                    vc.targetLabel.isNotBlank() -> vc.targetLabel
+                    else -> builtIn.displayName
+                }
+            }
+        }
+    }
+
+    fun saveVoiceCommand(command: VoiceCommandBinding, isEdit: Boolean = false) {
         viewModelScope.launch {
             container.preferencesRepository.saveVoiceCommand(command)
-            _feedbackMessage.tryEmit("Saved voice command: \"${command.phrase}\"")
-            container.ttsManager.speak("Saved voice command ${command.phrase}")
+            val actionLabel = voiceCommandActionLabel(command)
+            val msg = if (isEdit) {
+                "Updated voice command ${command.phrase}. Now runs $actionLabel."
+            } else {
+                "Saved voice command ${command.phrase}. It runs $actionLabel."
+            }
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg, flushQueue = true)
         }
     }
 
     fun deleteVoiceCommand(commandId: String) {
         viewModelScope.launch {
+            val phrase = voiceCommands.value.firstOrNull { it.id == commandId }?.phrase.orEmpty()
             container.preferencesRepository.deleteVoiceCommand(commandId)
-            _feedbackMessage.tryEmit("Voice command removed.")
+            val msg = if (phrase.isNotBlank()) {
+                "Deleted voice command $phrase."
+            } else {
+                "Voice command deleted."
+            }
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg, flushQueue = true)
         }
     }
 

@@ -40,10 +40,10 @@ enum class GranthaCategory(
 }
 
 enum class GranthaMatchGroup(val displayName: String, val sortOrder: Int) {
-    EXACT_BOOK("Exact Book", 0),
+    EXACT_BOOK("Original Book", 0),
     COMMENTARIES("Commentaries", 1),
     SAME_AUTHOR("Same Author", 2),
-    SAME_SUBJECT("Same Subject", 3),
+    SAME_SUBJECT("Related Books", 3),
     SIMILAR_NAMES("Similar Names", 4)
 }
 
@@ -131,7 +131,8 @@ data class GranthaShloka(
     val chapterTitle: String,
     val text: String,
     val padas: List<String> = emptyList(),
-    val meaning: String = ""
+    val meaning: String = "",
+    val originalNumber: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -150,7 +151,9 @@ data class GranthaBookMeta(
     val lastShlokaIndex: Int = 0,
     val bookmarks: List<Int> = emptyList(),
     val downloadedAtMs: Long = System.currentTimeMillis(),
-    val fileFormat: String = "TEXT"
+    val fileFormat: String = "TEXT",
+    val isComplete: Boolean = true,
+    val completenessWarning: String = ""
 ) {
     val source: GranthaSource get() = GranthaSource.fromId(sourceId)
     val language: GranthaLanguage get() = GranthaLanguage.fromId(languageId)
@@ -181,7 +184,13 @@ sealed class GranthaPreviewState {
         val result: GranthaSearchResult,
         val detailsText: String,
         val previewShlokas: List<GranthaShloka>,
-        val warning: String = ""
+        val warning: String = "",
+        val totalSections: Int = 1,
+        val totalShlokas: Int = 0,
+        val sectionTitles: List<String> = emptyList(),
+        val isComplete: Boolean = true,
+        val completenessMessage: String = "",
+        val contentKindLabel: String = "Original text"
     ) : GranthaPreviewState()
     data class Error(val result: GranthaSearchResult, val message: String) : GranthaPreviewState()
 }

@@ -134,7 +134,26 @@ fun GranthaPreviewScreen(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
                     ) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (ps.contentKindLabel == "Commentary") {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                }
+                            ) {
+                                Text(
+                                    text = ps.contentKindLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (ps.contentKindLabel == "Commentary") {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                             Text(
                                 text = ps.result.title,
                                 style = MaterialTheme.typography.headlineSmall,
@@ -145,7 +164,29 @@ fun GranthaPreviewScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (ps.warning.isNotBlank()) {
+                            if (ps.completenessMessage.isNotBlank()) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (ps.isComplete) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    }
+                                ) {
+                                    Text(
+                                        text = ps.completenessMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (ps.isComplete) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        },
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                            if (ps.warning.isNotBlank() && !ps.completenessMessage.contains(ps.warning)) {
                                 Text(
                                     text = ps.warning,
                                     style = MaterialTheme.typography.bodySmall,
@@ -156,7 +197,7 @@ fun GranthaPreviewScreen(
                     }
                 }
 
-                // Download / Progress / Open Book Action
+                // Download / Progress / Open Book Action (placed FIRST so user doesn't have to search where to tap)
                 item {
                     when (val ds = downloadState) {
                         is GranthaDownloadState.Downloading -> {
@@ -180,17 +221,36 @@ fun GranthaPreviewScreen(
                             }
                         }
                         is GranthaDownloadState.Completed -> {
-                            Button(
-                                onClick = { granthaViewModel.openBook(ds.meta.id, onOpenReader) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 60.dp)
-                                    .testTag("grantha_open_downloaded_book"),
-                                shape = RoundedCornerShape(18.dp)
-                            ) {
-                                Icon(Icons.Rounded.MenuBook, contentDescription = null)
-                                Spacer(Modifier.width(10.dp))
-                                Text("Open Book (Saved Offline)", style = MaterialTheme.typography.titleMedium)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!ds.meta.isComplete && ds.meta.completenessWarning.isNotBlank()) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Text(
+                                            text = ds.meta.completenessWarning,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { granthaViewModel.openBook(ds.meta.id, onOpenReader) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 60.dp)
+                                        .testTag("grantha_open_downloaded_book"),
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Icon(Icons.Rounded.MenuBook, contentDescription = null)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "Open Book (${ds.meta.totalShlokas} shlokas)",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                }
                             }
                         }
                         is GranthaDownloadState.Error -> {
@@ -208,6 +268,13 @@ fun GranthaPreviewScreen(
                             }
                         }
                         GranthaDownloadState.Idle -> {
+                            val buttonLabel = if (ps.totalSections > 1) {
+                                "Download all ${ps.totalSections} sections"
+                            } else if (ps.totalShlokas > 0) {
+                                "Download book (${ps.totalShlokas} shlokas)"
+                            } else {
+                                "Download this book"
+                            }
                             Button(
                                 onClick = { granthaViewModel.downloadFromPreview(ps.result) },
                                 modifier = Modifier
@@ -219,10 +286,46 @@ fun GranthaPreviewScreen(
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(26.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "Download this book",
+                                    text = buttonLabel,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Discovered sections list (so user can verify complete order before downloading)
+                if (ps.sectionTitles.size > 1) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Sections found in order (${ps.sectionTitles.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                val shown = ps.sectionTitles.take(12)
+                                shown.forEachIndexed { idx, title ->
+                                    Text(
+                                        text = "${idx + 1}. $title",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (ps.sectionTitles.size > shown.size) {
+                                    Text(
+                                        text = "… and ${ps.sectionTitles.size - shown.size} more section(s)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

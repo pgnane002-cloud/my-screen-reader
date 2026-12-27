@@ -106,19 +106,55 @@ class AppContainer(context: Context) {
         context = appContext,
         onCommandMatched = { cmd, _ ->
             appScope.launch {
-                val binding = GestureBinding(
-                    gestureId = GestureType.VOICE_COMMAND.id,
-                    actionId = cmd.actionId,
-                    targetLabel = cmd.targetLabel,
-                    targetValue = cmd.targetValue,
-                    isCustomRoutine = cmd.isCustomRoutine
-                )
-                actionExecutor.executeBinding(binding, _currentRoutines.value)
+                try {
+                    when {
+                        cmd.isGesture -> {
+                            val gesture = GestureType.fromId(cmd.targetValue)
+                            if (gesture != null) {
+                                val effective = resolveEffectiveBinding(gesture)
+                                val label = formatBindingLabel(effective)
+                                ttsManager.speak("Running ${gesture.displayName}: $label")
+                                actionExecutor.executeBinding(effective, _currentRoutines.value)
+                            } else {
+                                ttsManager.speak("Saved gesture for ${cmd.phrase} was not found.")
+                            }
+                        }
+                        else -> {
+                            val builtIn = BuiltInAction.fromId(cmd.actionId)
+                            val label = when {
+                                cmd.isCustomRoutine -> "Routine: ${cmd.targetLabel}"
+                                cmd.targetLabel.isNotBlank() -> cmd.targetLabel
+                                else -> builtIn?.displayName ?: "action"
+                            }
+                            if (builtIn != BuiltInAction.STOP_SPEAKING) {
+                                ttsManager.speak("Running $label")
+                            }
+                            val binding = GestureBinding(
+                                gestureId = GestureType.VOICE_COMMAND.id,
+                                actionId = cmd.actionId,
+                                targetLabel = cmd.targetLabel,
+                                targetValue = cmd.targetValue,
+                                isCustomRoutine = cmd.isCustomRoutine
+                            )
+                            actionExecutor.executeBinding(binding, _currentRoutines.value)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    com.example.core.SafeErrorHandler.reportError(
+                        appContext,
+                        "voice command",
+                        t,
+                        "Sorry, that voice command could not run."
+                    )
+                }
             }
         },
         onDictationText = { text ->
             val inserted = ScreenReaderAccessibilityService.activeService.value?.insertText(text) == true
             ttsManager.speak(if (inserted) "Typed: $text" else "Heard: $text")
+        },
+        onNoMatch = { heard ->
+            ttsManager.speak("I heard $heard, no saved command matches.")
         }
     )
 

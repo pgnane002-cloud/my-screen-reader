@@ -189,4 +189,62 @@ class GranthaDocumentParserTest {
             println("WIKISOURCE OK: shlokas=${parsed.shlokas.size}, chapters=${parsed.chapters.size}, lang=${parsed.detectedLanguage}")
         }
     }
+
+    @Test
+    fun extractOriginalShlokaNumber_handlesDevanagariTeluguAndAscii() {
+        assertEquals("1", GranthaDocumentParser.extractOriginalShlokaNumber("धृतराष्ट्र उवाच ॥ १ ॥"))
+        assertEquals("47", GranthaDocumentParser.extractOriginalShlokaNumber("कर्मण्येवाधिकारस्ते मा फलेषु कदाचन ॥ ४७ ॥"))
+        assertEquals("12", GranthaDocumentParser.extractOriginalShlokaNumber("ఓం గణపతయే నమః ॥ ౧౨ ॥"))
+        assertEquals("5", GranthaDocumentParser.extractOriginalShlokaNumber("5. Some opening shloka text"))
+        assertEquals("2.3", GranthaDocumentParser.extractOriginalShlokaNumber("2.3 Dotted reference text"))
+        assertEquals("", GranthaDocumentParser.extractOriginalShlokaNumber("Unnumbered heading line"))
+    }
+
+    @Test
+    fun parseIntoGrantha_preservesOriginalNumberAndDetectsGaps() {
+        val text = """
+            प्रथमः अध्यायः
+            श्लोकः एकः ॥ १ ॥
+            श्लोकः द्वौ ॥ २ ॥
+            श्लोकः चत्वारः ॥ ४ ॥
+            श्लोकः पञ्च ॥ ५ ॥
+            श्लोकः षट् ॥ ६ ॥
+        """.trimIndent()
+
+        val parsed = GranthaDocumentParser.parseIntoGrantha(text, "Gita")
+        assertEquals(5, parsed.shlokas.size)
+        assertEquals("1", parsed.shlokas[0].originalNumber)
+        assertEquals("Shloka 1", parsed.shlokas[0].label)
+        assertEquals("4", parsed.shlokas[2].originalNumber)
+        assertEquals("Shloka 4", parsed.shlokas[2].label)
+        assertFalse("Gap at verse 3 should mark book incomplete", parsed.isComplete)
+        assertTrue("Warning should mention missing verse 3", parsed.warning.contains("3"))
+    }
+
+    @Test
+    fun parseMultiSectionGrantha_combinesInOrderAndReportsFailedSections() {
+        val sec1 = "प्रथमः सर्गः\nवागर्थाविव सम्पृक्तौ ॥ १ ॥\nक्व सूर्यप्रभवो वंशः ॥ २ ॥"
+        val sec2 = "द्वितीयः सर्गः\nअथ प्रजानामधिपः ॥ १ ॥\nतस्याः खुरन्यासपवित्रपांसुम् ॥ २ ॥"
+
+        val complete = GranthaDocumentParser.parseMultiSectionGrantha(
+            sections = listOf("सर्गः १" to sec1, "सर्गः २" to sec2),
+            bookTitle = "Raghuvamsham"
+        )
+        assertTrue("Should be complete when all sections succeed without gaps", complete.isComplete)
+        assertEquals(2, complete.chapters.size)
+        assertEquals("सर्गः १", complete.chapters[0].title)
+        assertEquals("सर्गः २", complete.chapters[1].title)
+        assertEquals(4, complete.shlokas.size)
+        assertEquals("1", complete.shlokas[2].originalNumber)
+        assertEquals("Shloka 1", complete.shlokas[2].label)
+
+        val partial = GranthaDocumentParser.parseMultiSectionGrantha(
+            sections = listOf("सर्गः १" to sec1, "सर्गः २" to sec2),
+            bookTitle = "Raghuvamsham",
+            failedSections = listOf("सर्गः ३")
+        )
+        assertFalse("Should mark incomplete when a section fails to download", partial.isComplete)
+        assertTrue("Warning should mention failed section", partial.warning.contains("सर्गः ३"))
+        assertTrue("Warning should clearly state verses are not invented", partial.warning.contains("not invented"))
+    }
 }

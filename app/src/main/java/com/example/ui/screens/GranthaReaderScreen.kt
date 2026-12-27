@@ -230,6 +230,26 @@ fun GranthaReaderScreen(
             }
         }
 
+        // Honest completeness warning banner if source had missing sections or verse gaps
+        if (!book.meta.isComplete && book.meta.completenessWarning.isNotBlank()) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("grantha_incomplete_warning"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer
+                ) {
+                    Text(
+                        text = book.meta.completenessWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+
         // Reading Mode Selector (Normal / Vallaveyu Memorise / Pooja)
         item {
             Row(

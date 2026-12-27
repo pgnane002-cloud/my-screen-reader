@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.graphics.PointF
 import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -29,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Mic
@@ -48,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -114,6 +121,7 @@ fun GesturesScreen(
     var selectedCategory by remember { mutableStateOf<GestureCategory?>(null) }
     var editingGesture by remember { mutableStateOf<GestureType?>(null) }
     var showAddVoiceDialog by remember { mutableStateOf(false) }
+    var editingVoiceCommand by remember { mutableStateOf<VoiceCommandBinding?>(null) }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -414,39 +422,56 @@ fun GesturesScreen(
         // Voice Commands Section
         item {
             Spacer(Modifier.height(8.dp))
+            SectionHeading("Voice Commands (${voiceCommands.size})")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Assign any Telugu or English phrase to a function, routine, gesture, or app. Example: \"ఇంటికి వెళ్ళు\", \"టార్చ్ ఆన్\", \"యూట్యూబ్ తెరువు\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SectionHeading("Voice Commands (${voiceCommands.size})")
                 Button(
                     onClick = {
                         viewModel.refreshContacts()
+                        viewModel.refreshInstalledApps()
+                        editingVoiceCommand = null
                         showAddVoiceDialog = true
                     },
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
                         .testTag("add_voice_command_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Add Phrase")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.startVoiceCommandListener() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .testTag("listen_voice_command_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Mic, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Listen Now")
                 }
             }
         }
 
         items(voiceCommands, key = { it.id }) { vc ->
-            val actionText = if (vc.isCustomRoutine) {
-                "Routine: ${vc.targetLabel}"
-            } else {
-                BuiltInAction.fromId(vc.actionId)?.displayName ?: "Do Nothing"
-            }
+            val actionText = viewModel.voiceCommandActionLabel(vc)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 60.dp),
+                    .heightIn(min = 64.dp),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -454,7 +479,7 @@ fun GesturesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -473,6 +498,21 @@ fun GesturesScreen(
                             text = "Runs: $actionText",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.refreshContacts()
+                            viewModel.refreshInstalledApps()
+                            editingVoiceCommand = vc
+                            showAddVoiceDialog = true
+                        },
+                        modifier = Modifier.testTag("edit_voice_${vc.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit voice command ${vc.phrase}",
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     IconButton(
@@ -527,23 +567,35 @@ fun GesturesScreen(
     }
 
     if (showAddVoiceDialog) {
-        AddVoiceCommandDialog(
+        val currentEdit = editingVoiceCommand
+        VoiceCommandDialog(
+            existing = currentEdit,
+            languageCode = speechSettings.languageCode,
             routines = routines,
             installedApps = installedApps,
             contacts = contacts,
-            onDismiss = { showAddVoiceDialog = false },
-            onSave = { phrase, actionId, targetVal, targetLbl, isRoutine ->
+            gestureBindings = bindings,
+            viewModel = viewModel,
+            onDismiss = {
+                showAddVoiceDialog = false
+                editingVoiceCommand = null
+            },
+            onSave = { phrase, actionId, targetVal, targetLbl, isRoutine, isGesture ->
+                val isEdit = currentEdit != null
                 viewModel.saveVoiceCommand(
                     VoiceCommandBinding(
-                        id = "vc_${UUID.randomUUID().toString().take(8)}",
-                        phrase = phrase.trim().lowercase(),
+                        id = currentEdit?.id ?: "vc_${UUID.randomUUID().toString().take(8)}",
+                        phrase = phrase.trim(),
                         actionId = actionId,
                         targetValue = targetVal,
                         targetLabel = targetLbl,
-                        isCustomRoutine = isRoutine
-                    )
+                        isCustomRoutine = isRoutine,
+                        isGesture = isGesture
+                    ),
+                    isEdit = isEdit
                 )
                 showAddVoiceDialog = false
+                editingVoiceCommand = null
             }
         )
     }
@@ -717,7 +769,9 @@ fun ActionPickerDialog(
     contacts: List<ContactPersonItem>,
     onDismiss: () -> Unit,
     onSelectBuiltIn: (BuiltInAction, String, String) -> Unit,
-    onSelectRoutine: (AutomationRoutine) -> Unit
+    onSelectRoutine: (AutomationRoutine) -> Unit,
+    gestureBindings: Map<String, GestureBinding>? = null,
+    onSelectGesture: ((GestureType) -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var pendingAppPickFor by remember { mutableStateOf<BuiltInAction?>(null) }
@@ -861,6 +915,16 @@ fun ActionPickerDialog(
         routines.filter { q.isEmpty() || it.name.lowercase().contains(q) }
     }
 
+    val filteredGestures = remember(query, onSelectGesture) {
+        if (onSelectGesture == null) emptyList()
+        else {
+            val q = query.trim().lowercase()
+            GestureType.entries.filter {
+                it != GestureType.VOICE_COMMAND && (q.isEmpty() || it.displayName.lowercase().contains(q))
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
@@ -869,7 +933,7 @@ fun ActionPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search actions or routines") },
+                    placeholder = { Text("Search functions, routines, apps, or gestures") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -889,6 +953,7 @@ fun ActionPickerDialog(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable { onSelectRoutine(routine) },
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -905,10 +970,46 @@ fun ActionPickerDialog(
                         item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
                     }
 
+                    if (filteredGestures.isNotEmpty() && onSelectGesture != null) {
+                        item {
+                            Text(
+                                text = "Run a Saved Gesture",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                        items(filteredGestures, key = { "gs_${it.id}" }) { gesture ->
+                            val assigned = gestureBindings?.get(gesture.id)?.let { b ->
+                                if (b.isCustomRoutine) "Routine: ${b.targetLabel}"
+                                else BuiltInAction.fromId(b.actionId)?.displayName ?: "Do Nothing"
+                            } ?: "Do Nothing"
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectGesture(gesture) },
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Text(gesture.displayName, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Currently runs: $assigned",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
+                    }
+
                     items(filteredActions, key = { it.id }) { action ->
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     when (action) {
@@ -946,39 +1047,122 @@ fun ActionPickerDialog(
 }
 
 @Composable
-private fun AddVoiceCommandDialog(
+private fun VoiceCommandDialog(
+    existing: VoiceCommandBinding?,
+    languageCode: String,
     routines: List<AutomationRoutine>,
     installedApps: List<InstalledAppItem>,
     contacts: List<ContactPersonItem>,
+    gestureBindings: Map<String, GestureBinding>,
+    viewModel: MainViewModel,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, Boolean) -> Unit
+    onSave: (String, String, String, String, Boolean, Boolean) -> Unit
 ) {
-    var phrase by remember { mutableStateOf("") }
-    var chosenActionId by remember { mutableStateOf(BuiltInAction.GO_HOME.id) }
-    var chosenLabel by remember { mutableStateOf(BuiltInAction.GO_HOME.displayName) }
-    var chosenValue by remember { mutableStateOf("") }
-    var isRoutine by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var phrase by remember(existing) { mutableStateOf(existing?.phrase.orEmpty()) }
+    var chosenActionId by remember(existing) { mutableStateOf(existing?.actionId ?: BuiltInAction.GO_HOME.id) }
+    var chosenLabel by remember(existing) {
+        mutableStateOf(
+            if (existing != null) viewModel.voiceCommandActionLabel(existing) else BuiltInAction.GO_HOME.displayName
+        )
+    }
+    var chosenValue by remember(existing) { mutableStateOf(existing?.targetValue.orEmpty()) }
+    var isRoutine by remember(existing) { mutableStateOf(existing?.isCustomRoutine ?: false) }
+    var isGesture by remember(existing) { mutableStateOf(existing?.isGesture ?: false) }
     var showPicker by remember { mutableStateOf(false) }
+    var isListeningPhrase by remember { mutableStateOf(false) }
+    var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                recognizerRef?.stopListening()
+                recognizerRef?.destroy()
+            }
+            recognizerRef = null
+        }
+    }
+
+    fun startSpeakPhraseCapture() {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            viewModel.speak("Voice typing is not available on this phone. Please type your phrase.")
+            return
+        }
+        runCatching {
+            recognizerRef?.stopListening()
+            recognizerRef?.destroy()
+            val sr = SpeechRecognizer.createSpeechRecognizer(context)
+            recognizerRef = sr
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListeningPhrase = true
+                }
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() {
+                    isListeningPhrase = false
+                }
+                override fun onError(error: Int) {
+                    isListeningPhrase = false
+                    viewModel.speak("Could not hear clearly. Please tap Speak Phrase again.")
+                }
+                override fun onResults(results: Bundle?) {
+                    isListeningPhrase = false
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull().orEmpty().trim()
+                    if (spoken.isNotBlank()) {
+                        phrase = spoken
+                        viewModel.speak("Heard: $spoken")
+                    } else {
+                        viewModel.speak("Nothing heard.")
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (languageCode.startsWith("te")) "te-IN" else "en-US")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your Telugu or English command phrase")
+            }
+            sr.startListening(intent)
+        }.onFailure {
+            isListeningPhrase = false
+            viewModel.speak("Could not open microphone.")
+        }
+    }
 
     if (showPicker) {
         ActionPickerDialog(
-            title = "Pick action for voice command",
+            title = "Choose what this phrase runs",
             routines = routines,
             installedApps = installedApps,
             contacts = contacts,
+            gestureBindings = gestureBindings,
             onDismiss = { showPicker = false },
             onSelectBuiltIn = { action, value, label ->
                 chosenActionId = action.id
                 chosenValue = value
                 chosenLabel = if (label.isNotBlank()) "${action.displayName}: $label" else action.displayName
                 isRoutine = false
+                isGesture = false
                 showPicker = false
             },
             onSelectRoutine = { routine ->
                 chosenActionId = "custom_routine"
                 chosenValue = routine.id
-                chosenLabel = routine.name
+                chosenLabel = "Routine: ${routine.name}"
                 isRoutine = true
+                isGesture = false
+                showPicker = false
+            },
+            onSelectGesture = { gesture ->
+                chosenActionId = "run_gesture"
+                chosenValue = gesture.id
+                chosenLabel = "Gesture: ${gesture.displayName}"
+                isRoutine = false
+                isGesture = true
                 showPicker = false
             }
         )
@@ -987,41 +1171,68 @@ private fun AddVoiceCommandDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Voice Command") },
+        title = { Text(if (existing != null) "Edit Voice Command" else "New Voice Command") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = phrase,
                     onValueChange = { phrase = it },
-                    label = { Text("Say this phrase") },
-                    placeholder = { Text("Example: call amma") },
+                    label = { Text("Say this phrase (Telugu or English)") },
+                    placeholder = { Text("Example: ఇంటికి వెళ్ళు") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_command_phrase_input")
                 )
+                OutlinedButton(
+                    onClick = { startSpeakPhraseCapture() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("voice_command_speak_phrase_button")
+                ) {
+                    Icon(Icons.Rounded.Mic, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isListeningPhrase) "Listening…" else "Speak Phrase")
+                }
                 OutlinedButton(
                     onClick = { showPicker = true },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .testTag("voice_command_pick_action_button")
                 ) {
-                    Text("Action: $chosenLabel")
+                    Text("Runs: $chosenLabel")
                 }
+                Text(
+                    text = "You can pick any Function, Routine, Gesture, or Open an App.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     if (phrase.isNotBlank()) {
-                        onSave(phrase, chosenActionId, chosenValue, chosenLabel, isRoutine)
+                        onSave(phrase, chosenActionId, chosenValue, chosenLabel, isRoutine, isGesture)
                     }
                 },
-                enabled = phrase.isNotBlank()
+                enabled = phrase.isNotBlank(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("voice_command_save_button")
             ) {
-                Text("Save")
+                Text(if (existing != null) "Update" else "Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancel")
+            }
         }
     )
 }

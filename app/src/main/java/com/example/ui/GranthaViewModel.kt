@@ -278,8 +278,12 @@ class GranthaViewModel(application: Application) : AndroidViewModel(application)
                     val previewIntro = buildString {
                         append(state.result.title)
                         if (state.result.author.isNotBlank()) append(", by ${state.result.author}")
+                        append(". ").append(state.contentKindLabel)
                         append(", from ${state.result.source.displayName}. ")
-                        if (state.warning.isNotBlank()) {
+                        if (state.completenessMessage.isNotBlank()) {
+                            append(state.completenessMessage).append(" ")
+                        }
+                        if (state.warning.isNotBlank() && !state.completenessMessage.contains(state.warning)) {
                             append(state.warning).append(" ")
                         }
                         if (state.previewShlokas.isNotEmpty()) {
@@ -318,7 +322,17 @@ class GranthaViewModel(application: Application) : AndroidViewModel(application)
                 val savedMeta = repository.saveBook(content)
                 _downloadState.value = GranthaDownloadState.Completed(savedMeta)
                 earcons.play(EarconType.ACTIVATE)
-                tts.speak("Download 100 percent complete. Open book.")
+                val completeSpeech = buildString {
+                    append("Saved ${savedMeta.title}. ")
+                    append("${savedMeta.totalShlokas} shlokas across ${savedMeta.totalChapters} section")
+                    if (savedMeta.totalChapters != 1) append("s")
+                    append(". ")
+                    if (!savedMeta.isComplete && savedMeta.completenessWarning.isNotBlank()) {
+                        append("Note: ").append(savedMeta.completenessWarning).append(" ")
+                    }
+                    append("Tap Open Book to start listening.")
+                }
+                tts.speak(completeSpeech, flushQueue = true)
                 _toastMessage.tryEmit("Saved offline: ${savedMeta.title}")
             }.onFailure { err ->
                 val msg = sanitizeUserError(err.message, "Download failed, please try another source.")

@@ -239,7 +239,8 @@ data class VoiceCommandBinding(
     val actionId: String,
     val targetLabel: String = "",
     val targetValue: String = "",
-    val isCustomRoutine: Boolean = false
+    val isCustomRoutine: Boolean = false,
+    val isGesture: Boolean = false
 )
 
 object DefaultBindings {

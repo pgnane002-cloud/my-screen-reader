@@ -32,7 +32,9 @@ object GranthaDocumentParser {
         val shlokas: List<GranthaShloka>,
         val detectedLanguage: GranthaLanguage,
         val hasMeaning: Boolean,
-        val warning: String = ""
+        val warning: String = "",
+        val isComplete: Boolean = true,
+        val missingNotes: List<String> = emptyList()
     )
 
     data class CleanTextResult(
@@ -108,7 +110,8 @@ object GranthaDocumentParser {
     private val dandaSplitRegex = safeRegex("[।|]+")
     private val whitespaceSplitRegex = safeRegex("\\s+")
     private val numberedShlokaRegex = safeRegex("^([0-9०-९౦-౯]{1,4})[.)\\s]+\\S")
-    private val shlokaEndNumberRegex = safeRegex("॥\\s*[0-9०-९౦-౯]+\\s*॥")
+    private val leadingNumberExtractRegex = safeRegex("^([0-9०-९౦-౯]+(?:\\.[0-9०-९౦-౯]+)?)[.)।\\s]")
+    private val shlokaEndNumberRegex = safeRegex("॥\\s*([0-9०-९౦-౯]+(?:[.-][0-9०-९౦-౯]+)?)\\s*॥")
     private val hexEntityRegex = safeRegex("&#x([0-9a-fA-F]+);")
     private val decEntityRegex = safeRegex("&#([0-9]+);")
     private val twoOrMoreSpacesRegex = safeRegex(" {2,}")
@@ -248,18 +251,21 @@ object GranthaDocumentParser {
             val meaningBody = currentMeaningLines.joinToString("\n").trim()
             if (meaningBody.isNotBlank()) anyMeaningFound = true
             val number = shlokas.size + 1
+            val origNum = extractOriginalShlokaNumber(verseBody)
             val labelPrefix = if (isNamavaliBook && isNamamLine(verseBody)) "Namam" else "Shloka"
+            val labelNum = origNum.ifBlank { number.toString() }
             val padas = extractPadas(verseBody)
 
             shlokas.add(
                 GranthaShloka(
                     number = number,
-                    label = "$labelPrefix $number",
+                    label = "$labelPrefix $labelNum",
                     chapterIndex = currentChapterIndex,
                     chapterTitle = currentChapterTitle,
                     text = verseBody,
                     padas = padas,
-                    meaning = meaningBody
+                    meaning = meaningBody,
+                    originalNumber = origNum
                 )
             )
             currentVerseLines.clear()
@@ -364,12 +370,223 @@ object GranthaDocumentParser {
             else -> GranthaLanguage.SANSKRIT
         }
 
+        val missingNotes = chapters.flatMap { ch ->
+            val slice = shlokas.subList(
+                ch.startShlokaIndex.coerceIn(0, shlokas.size),
+                (ch.startShlokaIndex + ch.shlokaCount).coerceIn(0, shlokas.size)
+            )
+            checkNumberingGaps(ch.title, slice)
+        }
+        val warningMsg = if (missingNotes.isNotEmpty()) {
+            "Some verses may be missing in source: ${missingNotes.take(3).joinToString("; ")}."
+        } else {
+            ""
+        }
+
         return ParseOutcome(
             chapters = chapters,
             shlokas = shlokas,
             detectedLanguage = detectedLang,
-            hasMeaning = anyMeaningFound
+            hasMeaning = anyMeaningFound,
+            warning = warningMsg,
+            isComplete = missingNotes.isEmpty(),
+            missingNotes = missingNotes
         )
+    }
+
+    /**
+     * Combines multiple ordered subpages/chapters/volumes into ONE complete book,
+     * preserving original verse numbers, reporting any missing gaps or failed sections honestly,
+     * and NEVER inventing a shloka.
+     */
+    fun parseMultiSectionGrantha(
+        sections: List<Pair<String, String>>,
+        bookTitle: String,
+        failedSections: List<String> = emptyList()
+    ): ParseOutcome {
+        val combinedChapters = mutableListOf<GranthaChapter>()
+        val combinedShlokas = mutableListOf<GranthaShloka>()
+        val allMissingNotes = mutableListOf<String>()
+        var anyMeaning = false
+        var hasTe = false
+        var hasDeva = false
+
+        for ((rawSectionTitle, sectionText) in sections) {
+            val sectionTitle = rawSectionTitle.trim().ifBlank { bookTitle.ifBlank { "Section ${combinedChapters.size + 1}" } }
+            val trimmed = sectionText.trim()
+            if (trimmed.isBlank()) {
+                allMissingNotes.add("$sectionTitle: empty text in source")
+                continue
+            }
+            val parsed = parseIntoGrantha(trimmed, sectionTitle)
+            if (parsed.shlokas.isEmpty()) {
+                allMissingNotes.add("$sectionTitle: no readable verses found")
+                continue
+            }
+            if (parsed.hasMeaning) anyMeaning = true
+            when (parsed.detectedLanguage) {
+                GranthaLanguage.BILINGUAL -> {
+                    hasTe = true
+                    hasDeva = true
+                }
+                GranthaLanguage.TELUGU -> hasTe = true
+                GranthaLanguage.SANSKRIT -> hasDeva = true
+                GranthaLanguage.UNKNOWN -> Unit
+            }
+
+            val baseChapterIdx = combinedChapters.size
+            if (parsed.chapters.size <= 1) {
+                val startIdx = combinedShlokas.size
+                parsed.shlokas.forEach { s ->
+                    combinedShlokas.add(
+                        s.copy(
+                            number = combinedShlokas.size + 1,
+                            chapterIndex = baseChapterIdx,
+                            chapterTitle = sectionTitle
+                        )
+                    )
+                }
+                combinedChapters.add(
+                    GranthaChapter(
+                        index = baseChapterIdx,
+                        title = sectionTitle,
+                        startShlokaIndex = startIdx,
+                        shlokaCount = combinedShlokas.size - startIdx
+                    )
+                )
+            } else {
+                val baseShlokaIdx = combinedShlokas.size
+                parsed.chapters.forEachIndexed { localIdx, ch ->
+                    val globalChIdx = baseChapterIdx + localIdx
+                    combinedChapters.add(
+                        ch.copy(
+                            index = globalChIdx,
+                            title = if (ch.title.equals(sectionTitle, ignoreCase = true)) sectionTitle else "$sectionTitle — ${ch.title}",
+                            startShlokaIndex = baseShlokaIdx + ch.startShlokaIndex
+                        )
+                    )
+                }
+                parsed.shlokas.forEach { s ->
+                    val mappedChapterIdx = (baseChapterIdx + s.chapterIndex).coerceIn(0, combinedChapters.lastIndex)
+                    combinedShlokas.add(
+                        s.copy(
+                            number = combinedShlokas.size + 1,
+                            chapterIndex = mappedChapterIdx,
+                            chapterTitle = combinedChapters[mappedChapterIdx].title
+                        )
+                    )
+                }
+            }
+            allMissingNotes.addAll(parsed.missingNotes)
+        }
+
+        if (failedSections.isNotEmpty()) {
+            val previewNames = failedSections.take(3).joinToString(", ")
+            val moreSuffix = if (failedSections.size > 3) " and ${failedSections.size - 3} more" else ""
+            allMissingNotes.add("Could not download ${failedSections.size} section(s): $previewNames$moreSuffix")
+        }
+
+        val detectedLang = when {
+            hasTe && hasDeva -> GranthaLanguage.BILINGUAL
+            hasTe -> GranthaLanguage.TELUGU
+            hasDeva -> GranthaLanguage.SANSKRIT
+            else -> GranthaLanguage.SANSKRIT
+        }
+        val isComplete = failedSections.isEmpty() && allMissingNotes.isEmpty()
+        val warningMsg = if (!isComplete) {
+            buildString {
+                if (failedSections.isNotEmpty()) {
+                    append("Incomplete book: ${failedSections.size} section(s) could not be downloaded. ")
+                } else {
+                    append("Incomplete source warning: ")
+                }
+                append(allMissingNotes.take(3).joinToString("; "))
+                if (allMissingNotes.size > 3) append(" (and ${allMissingNotes.size - 3} more note(s))")
+                append(". Missing verses were not invented.")
+            }
+        } else {
+            ""
+        }
+
+        return ParseOutcome(
+            chapters = combinedChapters,
+            shlokas = combinedShlokas,
+            detectedLanguage = detectedLang,
+            hasMeaning = anyMeaning,
+            warning = warningMsg,
+            isComplete = isComplete,
+            missingNotes = allMissingNotes
+        )
+    }
+
+    /**
+     * Extracts the original printed verse number (supporting ASCII, Devanagari ०-९, Telugu ౦-౯),
+     * normalized to ASCII digits (or dotted form like "1.2"). Returns empty string if unnumbered.
+     */
+    fun extractOriginalShlokaNumber(verseText: String): String {
+        val text = verseText.trim()
+        if (text.isBlank()) return ""
+        val endRx = shlokaEndNumberRegex
+        if (endRx != null) {
+            val lastMatch = runCatching { endRx.findAll(text).lastOrNull() }.getOrNull()
+            if (lastMatch != null && lastMatch.groupValues.size > 1) {
+                val norm = normalizeIndicDigits(lastMatch.groupValues[1])
+                if (norm.isNotBlank()) return norm
+            }
+        }
+        val leadRx = leadingNumberExtractRegex
+        if (leadRx != null) {
+            val firstMatch = runCatching { leadRx.find(text) }.getOrNull()
+            if (firstMatch != null && firstMatch.groupValues.size > 1) {
+                val norm = normalizeIndicDigits(firstMatch.groupValues[1])
+                if (norm.isNotBlank()) return norm
+            }
+        }
+        return ""
+    }
+
+    /**
+     * Checks sequential integer shloka numbers within a chapter and reports missing gaps honestly.
+     */
+    fun checkNumberingGaps(chapterTitle: String, shlokas: List<GranthaShloka>): List<String> {
+        val nums = shlokas.mapNotNull { it.originalNumber.toIntOrNull() }
+            .filter { it in 1..2000 }
+            .distinct()
+            .sorted()
+        if (nums.size < 4) return emptyList()
+        val notes = mutableListOf<String>()
+        val missingNums = mutableListOf<Int>()
+        for (i in 1 until nums.size) {
+            val prev = nums[i - 1]
+            val curr = nums[i]
+            val diff = curr - prev
+            // Only flag plausible gaps in sequential verse numbering (skip huge OCR glitches)
+            if (diff in 2..15) {
+                for (m in (prev + 1) until curr) {
+                    missingNums.add(m)
+                }
+            }
+        }
+        // Only treat as genuine numbering gap if most verses are numbered sequentially
+        if (missingNums.isNotEmpty() && nums.size >= missingNums.size) {
+            val sample = missingNums.take(5).joinToString(", ")
+            val more = if (missingNums.size > 5) "…" else ""
+            val label = chapterTitle.ifBlank { "This section" }
+            notes.add("$label appears to be missing number(s) $sample$more")
+        }
+        return notes
+    }
+
+    private fun normalizeIndicDigits(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (c in raw) {
+            when (c.code) {
+                in 0x0966..0x096F -> sb.append(('0'.code + (c.code - 0x0966)).toChar()) // Devanagari ०-९
+                in 0x0C66..0x0C6F -> sb.append(('0'.code + (c.code - 0x0C66)).toChar()) // Telugu ౦-౯
+                in '0'.code..'9'.code, '.'.code, '-'.code -> sb.append(c)
+            }
+        }
+        return sb.toString().trim('.', '-')
     }
 
     /**
@@ -441,7 +658,9 @@ object GranthaDocumentParser {
             categoryId = category.id,
             totalShlokas = parsed.shlokas.size,
             totalChapters = parsed.chapters.size,
-            fileFormat = formatLabel
+            fileFormat = formatLabel,
+            isComplete = parsed.isComplete,
+            completenessWarning = listOf(extraWarning, parsed.warning).filter { it.isNotBlank() }.joinToString(" ")
         )
         GranthaBookContent(
             meta = meta,
