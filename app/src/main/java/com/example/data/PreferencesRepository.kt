@@ -9,13 +9,16 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AutomationRoutine
+import com.example.data.model.CustomExtension
 import com.example.data.model.CustomSoundScheme
 import com.example.data.model.DefaultBindings
+import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
 import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechSettings
 import com.example.data.model.UserProfileBackup
+import com.example.data.model.VerbositySettings
 import com.example.data.model.VoiceCommandBinding
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -37,6 +40,8 @@ class PreferencesRepository(private val context: Context) {
     private val settingsAdapter = moshi.adapter(SpeechSettings::class.java)
     private val soundSettingsAdapter = moshi.adapter(SoundFeedbackSettings::class.java)
     private val focusSettingsAdapter = moshi.adapter(FocusSettings::class.java)
+    private val verbositySettingsAdapter = moshi.adapter(VerbositySettings::class.java)
+    private val extensionApiKeysAdapter = moshi.adapter(ExtensionApiKeys::class.java)
     private val schemeAdapter = moshi.adapter(CustomSoundScheme::class.java).indent("  ")
     private val gestureListType = Types.newParameterizedType(List::class.java, GestureBinding::class.java)
     private val gestureListAdapter = moshi.adapter<List<GestureBinding>>(gestureListType)
@@ -44,12 +49,17 @@ class PreferencesRepository(private val context: Context) {
     private val voiceListAdapter = moshi.adapter<List<VoiceCommandBinding>>(voiceListType)
     private val routineListType = Types.newParameterizedType(List::class.java, AutomationRoutine::class.java)
     private val routineListAdapter = moshi.adapter<List<AutomationRoutine>>(routineListType)
+    private val extensionListType = Types.newParameterizedType(List::class.java, CustomExtension::class.java)
+    private val extensionListAdapter = moshi.adapter<List<CustomExtension>>(extensionListType)
     private val backupAdapter = moshi.adapter(UserProfileBackup::class.java).indent("  ")
 
     private object Keys {
         val SPEECH_SETTINGS = stringPreferencesKey("speech_settings_json")
         val SOUND_FEEDBACK = stringPreferencesKey("sound_feedback_settings_json")
         val FOCUS_SETTINGS = stringPreferencesKey("focus_settings_json")
+        val VERBOSITY_SETTINGS = stringPreferencesKey("verbosity_settings_json")
+        val EXTENSIONS = stringPreferencesKey("custom_extensions_json")
+        val EXTENSION_API_KEYS = stringPreferencesKey("extension_api_keys_json")
         val GESTURE_BINDINGS = stringPreferencesKey("gesture_bindings_json")
         val GESTURE_DEFAULTS_VERSION = intPreferencesKey("gesture_defaults_version")
         val CUSTOMIZED_GESTURE_IDS = stringSetPreferencesKey("customized_gesture_ids")
@@ -81,6 +91,33 @@ class PreferencesRepository(private val context: Context) {
             FocusSettings()
         } else {
             runCatching { focusSettingsAdapter.fromJson(raw) }.getOrNull() ?: FocusSettings()
+        }
+    }
+
+    val verbositySettings: Flow<VerbositySettings> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.VERBOSITY_SETTINGS]
+        if (raw.isNullOrBlank()) {
+            VerbositySettings()
+        } else {
+            runCatching { verbositySettingsAdapter.fromJson(raw) }.getOrNull() ?: VerbositySettings()
+        }
+    }
+
+    val extensions: Flow<List<CustomExtension>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.EXTENSIONS]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { extensionListAdapter.fromJson(raw) }.getOrNull() ?: emptyList()
+        }
+    }
+
+    val extensionApiKeys: Flow<ExtensionApiKeys> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.EXTENSION_API_KEYS]
+        if (raw.isNullOrBlank()) {
+            ExtensionApiKeys()
+        } else {
+            runCatching { extensionApiKeysAdapter.fromJson(raw) }.getOrNull() ?: ExtensionApiKeys()
         }
     }
 
@@ -260,16 +297,46 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveVerbositySettings(settings: VerbositySettings) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VERBOSITY_SETTINGS] = verbositySettingsAdapter.toJson(settings)
+        }
+    }
+
+    suspend fun saveExtensionApiKeys(keys: ExtensionApiKeys) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.EXTENSION_API_KEYS] = extensionApiKeysAdapter.toJson(keys)
+        }
+    }
+
+    suspend fun saveExtension(extension: CustomExtension) {
+        val current = extensions.first().toMutableList()
+        val idx = current.indexOfFirst { it.id == extension.id }
+        if (idx >= 0) current[idx] = extension else current.add(0, extension)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.EXTENSIONS] = extensionListAdapter.toJson(current)
+        }
+    }
+
+    suspend fun deleteExtension(extensionId: String) {
+        val current = extensions.first().filterNot { it.id == extensionId }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.EXTENSIONS] = extensionListAdapter.toJson(current)
+        }
+    }
+
     suspend fun exportProfileJson(): String {
         val backup = UserProfileBackup(
-            version = 2,
+            version = 3,
             exportedAtMs = System.currentTimeMillis(),
             speechSettings = speechSettings.first(),
             soundFeedbackSettings = soundFeedbackSettings.first(),
             focusSettings = focusSettings.first(),
+            verbositySettings = verbositySettings.first(),
             gestureBindings = gestureBindings.first().values.toList(),
             voiceCommands = voiceCommands.first(),
-            routines = routines.first()
+            routines = routines.first(),
+            extensions = extensions.first()
         )
         return backupAdapter.toJson(backup)
     }
@@ -282,6 +349,7 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.SPEECH_SETTINGS] = settingsAdapter.toJson(parsed.speechSettings)
                 prefs[Keys.SOUND_FEEDBACK] = soundSettingsAdapter.toJson(parsed.soundFeedbackSettings)
                 prefs[Keys.FOCUS_SETTINGS] = focusSettingsAdapter.toJson(parsed.focusSettings)
+                prefs[Keys.VERBOSITY_SETTINGS] = verbositySettingsAdapter.toJson(parsed.verbositySettings)
                 if (parsed.gestureBindings.isNotEmpty()) {
                     val merged = DefaultBindings.gestures().toMutableMap()
                     parsed.gestureBindings.forEach { merged[it.gestureId] = it }
@@ -294,6 +362,9 @@ class PreferencesRepository(private val context: Context) {
                 }
                 if (parsed.routines.isNotEmpty()) {
                     prefs[Keys.AUTOMATION_ROUTINES] = routineListAdapter.toJson(parsed.routines)
+                }
+                if (parsed.extensions.isNotEmpty()) {
+                    prefs[Keys.EXTENSIONS] = extensionListAdapter.toJson(parsed.extensions)
                 }
             }
             parsed

@@ -8,6 +8,7 @@ import com.example.data.model.FocusDetailLevel
 import com.example.data.model.FocusSettings
 import com.example.data.model.NavigationMode
 import com.example.data.model.ScreenStopSummary
+import com.example.data.model.VerbositySettings
 import kotlin.math.abs
 
 /**
@@ -52,7 +53,11 @@ object FocusNodeTree {
         )
     }
 
-    fun buildStops(root: AccessibilityNodeInfo?, settings: FocusSettings): List<FocusStop> {
+    fun buildStops(
+        root: AccessibilityNodeInfo?,
+        settings: FocusSettings,
+        verbosity: VerbositySettings = VerbositySettings()
+    ): List<FocusStop> {
         if (root == null) return emptyList()
         val detailLevel = FocusDetailLevel.fromId(settings.detailLevelId)
         val rawCandidates = mutableListOf<RawCandidate>()
@@ -89,7 +94,8 @@ object FocusNodeTree {
         }
         val roleSeen = mutableMapOf<String, Int>()
 
-        return maybeGrouped.mapIndexed { idx, (cand, groupCount) ->
+        var nextStopIndex = 0
+        return maybeGrouped.mapIndexedNotNull { idx, (cand, groupCount) ->
             val roleKey = cand.roleName.ifBlank { "Item" }
             val currentPos = (roleSeen[roleKey] ?: 0) + 1
             roleSeen[roleKey] = currentPos
@@ -105,10 +111,13 @@ object FocusNodeTree {
             } else {
                 cand.label
             }
-            val spoken = buildSpokenText(cand, baseLabel, positionText, detailLevel)
+            val spoken = buildSpokenText(cand, baseLabel, positionText, detailLevel, verbosity)
+            if (cand.isUnlabeledIcon && !verbosity.speakUnlabeledIcons && spoken.isBlank()) {
+                return@mapIndexedNotNull null
+            }
 
             FocusStop(
-                index = idx,
+                index = nextStopIndex++,
                 node = cand.node,
                 bounds = cand.bounds,
                 label = baseLabel,
@@ -225,7 +234,11 @@ object FocusNodeTree {
         val isLandmark: Boolean,
         val isDisabled: Boolean,
         val isClickable: Boolean,
-        val category: String
+        val category: String,
+        val hintText: String = "",
+        val detailedDescription: String = "",
+        val isToggleable: Boolean = false,
+        val isUnlabeledIcon: Boolean = false
     ) {
         val isActionableOrSpecial: Boolean
             get() = isButton || isLink || isControl || isEditable || isImage || headingLevel > 0 || isClickable
@@ -537,6 +550,20 @@ object FocusNodeTree {
             }
         }
 
+        val nodeHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { node.hintText?.toString()?.trim().orEmpty() }.getOrDefault("")
+        } else ""
+        val nodeDesc = runCatching { node.contentDescription?.toString()?.trim().orEmpty() }.getOrDefault("")
+        val isUnlabeledIcon = rawLabel.isBlank() ||
+            label.startsWith("Unknown button", ignoreCase = true) ||
+            label.equals("Unlabelled button", ignoreCase = true) ||
+            label.equals("Unlabelled item", ignoreCase = true) ||
+            (isImage && nodeDesc.isBlank() && node.text.isNullOrBlank())
+        val detailedDesc = when {
+            nodeDesc.isNotBlank() && !nodeDesc.equals(label, ignoreCase = true) && !nodeDesc.equals(rawLabel, ignoreCase = true) -> nodeDesc
+            else -> ""
+        }
+
         return RawCandidate(
             node = node,
             bounds = bounds,
@@ -555,7 +582,11 @@ object FocusNodeTree {
             isLandmark = isLandmark,
             isDisabled = disabled,
             isClickable = node.isClickable || node.isLongClickable,
-            category = category
+            category = category,
+            hintText = nodeHint,
+            detailedDescription = detailedDesc,
+            isToggleable = isSwitch || isCheckbox || isRadio || node.isCheckable,
+            isUnlabeledIcon = isUnlabeledIcon
         )
     }
 
@@ -608,27 +639,32 @@ object FocusNodeTree {
         cand: RawCandidate,
         label: String,
         positionText: String,
-        detailLevel: FocusDetailLevel
+        detailLevel: FocusDetailLevel,
+        verbosity: VerbositySettings
     ): String {
-        val parts = mutableListOf(label)
-        val lowerLabel = label.lowercase()
-        if (cand.stateSuffix.isNotBlank() && !lowerLabel.contains(cand.stateSuffix)) {
-            parts.add(cand.stateSuffix)
-        }
-        val shouldAnnounceRole = when {
-            cand.isButton && !lowerLabel.contains("button") -> true
-            cand.headingLevel > 0 -> true
-            cand.isLink || cand.isControl || cand.isEditable || cand.isImage || cand.isDisabled -> true
-            detailLevel == FocusDetailLevel.DETAILED -> true
-            else -> false
-        }
-        if (shouldAnnounceRole) {
-            parts.add(cand.roleName)
-        }
-        if (cand.label.equals("Unlabelled button", true) || detailLevel == FocusDetailLevel.DETAILED) {
-            parts.add(positionText)
-        }
-        return parts.filter { it.isNotBlank() }.joinToString(", ")
+        val sliderPct = cand.sliderFraction?.let { (it * 100f).toInt() }
+        return VerbosityFormatter.formatItem(
+            VerbosityFormatter.ItemSpeechInput(
+                label = label,
+                roleName = cand.roleName,
+                stateSuffix = cand.stateSuffix,
+                positionText = positionText,
+                hintText = cand.hintText,
+                detailedDescription = cand.detailedDescription,
+                sliderPercent = sliderPct,
+                isInteractive = cand.isButton || cand.isControl || cand.isLink || cand.isEditable || cand.isClickable,
+                isToggleable = cand.isToggleable,
+                isEditable = cand.isEditable,
+                isDisabled = cand.isDisabled,
+                isUnlabeledIcon = cand.isUnlabeledIcon,
+                isHeading = cand.headingLevel > 0,
+                isControl = cand.isControl,
+                isLink = cand.isLink,
+                isImage = cand.isImage,
+                forceDetailed = detailLevel == FocusDetailLevel.DETAILED
+            ),
+            verbosity
+        )
     }
 
     private fun detectHeadingLevel(node: AccessibilityNodeInfo): Int {

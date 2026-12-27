@@ -52,6 +52,7 @@ import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
 import com.example.ui.screens.CommunityEntryScreen
 import com.example.ui.screens.DemoPhoneScreen
+import com.example.ui.screens.ExtensionBuilderScreen
 import com.example.ui.screens.FocusDetailScreen
 import com.example.ui.screens.GestureTestScreen
 import com.example.ui.screens.GesturesScreen
@@ -63,6 +64,7 @@ import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.ScreenOverviewScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SoundFeedbackScreen
+import com.example.ui.screens.VerbositySettingsScreen
 import com.example.ui.screens.VoiceEngineScreen
 
 object Routes {
@@ -82,6 +84,8 @@ object Routes {
     const val GRANTHA_READER = "grantha_reader"
     const val DEMO_PHONE = "demo_phone"
     const val COMMUNITY = "community"
+    const val VERBOSITY = "verbosity"
+    const val EXTENSION_BUILDER = "extension_builder"
 }
 
 private val secondaryRoutes = setOf(
@@ -94,7 +98,9 @@ private val secondaryRoutes = setOf(
     Routes.GRANTHA_PREVIEW,
     Routes.GRANTHA_READER,
     Routes.DEMO_PHONE,
-    Routes.COMMUNITY
+    Routes.COMMUNITY,
+    Routes.VERBOSITY,
+    Routes.EXTENSION_BUILDER
 )
 
 private data class NavTab(
@@ -246,7 +252,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
                                     onOpenGestures = { navigateTab(Routes.GESTURES) },
                                     onOpenDemoPhone = { navController.navigate(Routes.DEMO_PHONE) },
-                                    onOpenCommunity = { navController.navigate(Routes.COMMUNITY) }
+                                    onOpenCommunity = { navController.navigate(Routes.COMMUNITY) },
+                                    onOpenExtensionBuilder = { navController.navigate(Routes.EXTENSION_BUILDER) }
                                 )
                             }
                         }
@@ -290,7 +297,10 @@ fun AppNavigation(viewModel: MainViewModel) {
                         }
                         composable(Routes.AUTOMATIONS) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                                AutomationsScreen(viewModel = viewModel)
+                                AutomationsScreen(
+                                    viewModel = viewModel,
+                                    onOpenExtensionBuilder = { navController.navigate(Routes.EXTENSION_BUILDER) }
+                                )
                             }
                         }
                         composable(Routes.CAMERA) {
@@ -303,6 +313,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
                                     onOpenSoundFeedback = { navController.navigate(Routes.SOUND_FEEDBACK) },
                                     onOpenFocusDetail = { navController.navigate(Routes.FOCUS_DETAIL) },
+                                    onOpenVerbosity = { navController.navigate(Routes.VERBOSITY) },
                                     onOpenVoiceEngine = { navController.navigate(Routes.VOICE_ENGINE) },
                                     onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) },
                                     onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) }
@@ -367,6 +378,22 @@ fun AppNavigation(viewModel: MainViewModel) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 CommunityEntryScreen(
                                     mainViewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.VERBOSITY) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                VerbositySettingsScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.EXTENSION_BUILDER) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                ExtensionBuilderScreen(
+                                    viewModel = viewModel,
                                     onBack = { navController.popBackStack() }
                                 )
                             }

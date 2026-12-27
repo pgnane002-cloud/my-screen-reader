@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsVoice
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -64,6 +65,7 @@ fun SettingsScreen(
     onOpenPermissions: () -> Unit,
     onOpenSoundFeedback: () -> Unit,
     onOpenFocusDetail: () -> Unit,
+    onOpenVerbosity: () -> Unit = {},
     onOpenVoiceEngine: () -> Unit,
     onOpenScreenOverview: () -> Unit,
     onOpenGestureTest: () -> Unit,
@@ -131,6 +133,16 @@ fun SettingsScreen(
                 accentColor = MaterialTheme.colorScheme.secondary,
                 onClick = onOpenFocusDetail,
                 testTag = "settings_open_focus_detail"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Verbosity Settings",
+                subtitle = "Choose what is spoken: hints, item type, unlabeled icons, position, %, punctuation, capitals, details.",
+                icon = Icons.Rounded.Tune,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenVerbosity,
+                testTag = "settings_open_verbosity"
             )
         }
         item {

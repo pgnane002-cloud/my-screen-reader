@@ -36,9 +36,11 @@ data class UserProfileBackup(
     val speechSettings: SpeechSettings = SpeechSettings(),
     val soundFeedbackSettings: SoundFeedbackSettings = SoundFeedbackSettings(),
     val focusSettings: FocusSettings = FocusSettings(),
+    val verbositySettings: VerbositySettings = VerbositySettings(),
     val gestureBindings: List<GestureBinding> = emptyList(),
     val voiceCommands: List<VoiceCommandBinding> = emptyList(),
-    val routines: List<AutomationRoutine> = emptyList()
+    val routines: List<AutomationRoutine> = emptyList(),
+    val extensions: List<CustomExtension> = emptyList()
 )
 
 data class InstalledAppItem(

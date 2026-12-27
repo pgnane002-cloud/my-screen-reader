@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -71,6 +72,7 @@ import com.example.data.model.RoutineStep
 import com.example.data.model.StepKind
 import com.example.data.model.TouchRecordAction
 import com.example.ui.MainViewModel
+import com.example.ui.components.AccessibleActionCard
 import com.example.ui.components.SectionHeading
 import java.util.UUID
 import kotlin.math.hypot
@@ -78,6 +80,7 @@ import kotlin.math.hypot
 @Composable
 fun AutomationsScreen(
     viewModel: MainViewModel,
+    onOpenExtensionBuilder: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val routines by viewModel.routines.collectAsStateWithLifecycle()
@@ -113,6 +116,17 @@ fun AutomationsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        item {
+            AccessibleActionCard(
+                title = "Build Extension by Chat",
+                subtitle = "Explain in simple Telugu or English. App builds, tests step by step, and saves—no code shown.",
+                icon = Icons.Rounded.Chat,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenExtensionBuilder,
+                testTag = "automations_open_extension_builder"
+            )
         }
 
         // Mode switcher

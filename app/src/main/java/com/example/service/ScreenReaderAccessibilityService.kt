@@ -24,6 +24,7 @@ import com.example.data.model.ReadingGranularity
 import com.example.data.model.ScreenStopSummary
 import com.example.data.model.SoundTimingMode
 import com.example.data.model.TouchRecordAction
+import com.example.data.model.VerbositySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,6 +80,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var currentFocusSettings: FocusSettings = FocusSettings()
+
+    @Volatile
+    private var currentVerbositySettings: VerbositySettings = VerbositySettings()
 
     @Volatile
     private var practiceBypassActive: Boolean = false
@@ -183,6 +187,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     fun applyFocusSettings(settings: FocusSettings) {
         runCatching {
             currentFocusSettings = settings
+            refreshScreenOverviewStops()
+        }
+    }
+
+    fun applyVerbositySettings(settings: VerbositySettings) {
+        runCatching {
+            currentVerbositySettings = settings
             refreshScreenOverviewStops()
         }
     }
@@ -627,7 +638,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private fun rebuildStops(): List<FocusNodeTree.FocusStop> {
         return try {
             val root = rootInActiveWindow ?: return emptyList()
-            val stops = FocusNodeTree.buildStops(root, currentFocusSettings)
+            val stops = FocusNodeTree.buildStops(root, currentFocusSettings, currentVerbositySettings)
             cachedStops = stops
             _screenOverviewStops.value = stops.map { it.toSummary() }
             stops

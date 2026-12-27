@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Groups
@@ -60,6 +61,7 @@ fun HomeScreen(
     onOpenGestures: () -> Unit,
     onOpenDemoPhone: () -> Unit = {},
     onOpenCommunity: () -> Unit = {},
+    onOpenExtensionBuilder: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -191,6 +193,17 @@ fun HomeScreen(
                 accentColor = MaterialTheme.colorScheme.secondary,
                 onClick = onOpenCommunity,
                 testTag = "home_open_community"
+            )
+        }
+
+        item {
+            AccessibleActionCard(
+                title = "Extension Builder (Chat)",
+                subtitle = "Describe what you want in Telugu or English. App asks simple questions, tests steps, and saves.",
+                icon = Icons.Rounded.Chat,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenExtensionBuilder,
+                testTag = "home_open_extension_builder"
             )
         }
 

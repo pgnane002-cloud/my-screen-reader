@@ -10,9 +10,11 @@ import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.CameraExploreMode
 import com.example.data.model.ContactPersonItem
+import com.example.data.model.CustomExtension
 import com.example.data.model.CustomSoundScheme
 import com.example.data.model.EarconToneSpec
 import com.example.data.model.EarconType
+import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
 import com.example.data.model.GestureType
@@ -27,10 +29,12 @@ import com.example.data.model.SpeechSettings
 import com.example.data.model.TouchRecordAction
 import com.example.data.model.TtsEngineOption
 import com.example.data.model.TtsVoiceOption
+import com.example.data.model.VerbositySettings
 import com.example.data.model.VibrationStyle
 import com.example.data.model.VoiceCommandBinding
 import com.example.core.UpdateUiState
 import com.example.di.TestGestureReport
+import com.example.extensions.ExtensionStepResult
 import com.example.service.ScreenReaderAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -50,6 +54,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val speechSettings: StateFlow<SpeechSettings> = container.currentSpeechSettings
     val soundFeedbackSettings: StateFlow<SoundFeedbackSettings> = container.currentSoundFeedbackSettings
     val focusSettings: StateFlow<FocusSettings> = container.currentFocusSettings
+    val verbositySettings: StateFlow<VerbositySettings> = container.currentVerbositySettings
+    val extensions: StateFlow<List<CustomExtension>> = container.currentExtensions
+    val extensionApiKeys: StateFlow<ExtensionApiKeys> = container.currentExtensionApiKeys
     val gestureBindings: StateFlow<Map<String, GestureBinding>> = container.currentGestureBindings
     val voiceCommands: StateFlow<List<VoiceCommandBinding>> = container.currentVoiceCommands
     val routines: StateFlow<List<AutomationRoutine>> = container.currentRoutines
@@ -548,5 +555,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reportTestGestureUnrecognized(fingerCount: Int, directionLabel: String, distancePx: Float) {
         container.reportUnrecognizedTestGesture(fingerCount, directionLabel, distancePx)
+    }
+
+    // ---- Verbosity Settings ----
+    fun updateVerbositySettings(transform: (VerbositySettings) -> VerbositySettings) {
+        val next = transform(verbositySettings.value)
+        viewModelScope.launch {
+            container.preferencesRepository.saveVerbositySettings(next)
+            container.ttsManager.currentVerbositySettings = next
+            ScreenReaderAccessibilityService.activeService.value?.applyVerbositySettings(next)
+        }
+    }
+
+    // ---- Chat Extension Builder ----
+    fun saveExtensionApiKeys(keys: ExtensionApiKeys) {
+        viewModelScope.launch {
+            container.preferencesRepository.saveExtensionApiKeys(keys)
+            val msg = "API keys saved safely on this phone."
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg)
+        }
+    }
+
+    fun saveExtension(extension: CustomExtension) {
+        viewModelScope.launch {
+            container.preferencesRepository.saveExtension(extension)
+            // Keep a linked AutomationRoutine so gestures and voice commands execute it directly
+            val linkedRoutine = AutomationRoutine(
+                id = extension.id,
+                name = extension.name,
+                isRecorded = false,
+                steps = extension.steps,
+                createdAtMs = extension.createdAtMs
+            )
+            container.preferencesRepository.saveRoutine(linkedRoutine)
+
+            if (extension.assignedGestureId.isNotBlank()) {
+                container.preferencesRepository.updateGestureBinding(
+                    GestureBinding(
+                        gestureId = extension.assignedGestureId,
+                        actionId = BuiltInAction.NONE.id,
+                        targetLabel = extension.name,
+                        targetValue = extension.id,
+                        isCustomRoutine = true
+                    )
+                )
+            }
+            if (extension.assignedVoicePhrase.isNotBlank()) {
+                val cmdId = "vc_ext_${extension.id}"
+                container.preferencesRepository.saveVoiceCommand(
+                    VoiceCommandBinding(
+                        id = cmdId,
+                        phrase = extension.assignedVoicePhrase.trim(),
+                        actionId = BuiltInAction.NONE.id,
+                        targetLabel = extension.name,
+                        targetValue = extension.id,
+                        isCustomRoutine = true
+                    )
+                )
+            }
+            val msg = "Saved extension ${extension.name}."
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg)
+        }
+    }
+
+    fun deleteExtension(extensionId: String) {
+        viewModelScope.launch {
+            val target = extensions.value.firstOrNull { it.id == extensionId }
+            container.preferencesRepository.deleteExtension(extensionId)
+            container.preferencesRepository.deleteRoutine(extensionId)
+            container.preferencesRepository.deleteVoiceCommand("vc_ext_$extensionId")
+            val msg = if (target != null) "Deleted extension ${target.name}." else "Extension deleted."
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg)
+        }
+    }
+
+    fun runExtension(extension: CustomExtension) {
+        val linkedRoutine = AutomationRoutine(
+            id = extension.id,
+            name = extension.name,
+            isRecorded = false,
+            steps = extension.steps,
+            createdAtMs = extension.createdAtMs
+        )
+        viewModelScope.launch {
+            container.actionExecutor.executeRoutine(linkedRoutine)
+        }
+    }
+
+    suspend fun runSingleExtensionStep(step: RoutineStep): ExtensionStepResult {
+        return container.actionExecutor.executeSingleStep(
+            step = step,
+            apiKeys = extensionApiKeys.value,
+            allRoutines = routines.value
+        )
+    }
+
+    fun startExtensionVoiceInput() {
+        val lang = SpeechLanguage.fromCode(speechSettings.value.languageCode)
+        container.voiceCommandManager.startListening(lang, dictationMode = true)
     }
 }

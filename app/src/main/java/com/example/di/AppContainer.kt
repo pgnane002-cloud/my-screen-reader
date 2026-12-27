@@ -14,8 +14,10 @@ import com.example.data.DeviceInfoProvider
 import com.example.data.PreferencesRepository
 import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
+import com.example.data.model.CustomExtension
 import com.example.data.model.DefaultBindings
 import com.example.data.model.EarconType
+import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
 import com.example.data.model.GestureSensitivity
@@ -23,6 +25,7 @@ import com.example.data.model.GestureType
 import com.example.data.model.SoundFeedbackSettings
 import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
+import com.example.data.model.VerbositySettings
 import com.example.data.model.VoiceCommandBinding
 import com.example.grantha.GranthaPlayerController
 import com.example.grantha.GranthaRemoteApi
@@ -73,6 +76,15 @@ class AppContainer(context: Context) {
 
     private val _currentFocusSettings = MutableStateFlow(FocusSettings())
     val currentFocusSettings: StateFlow<FocusSettings> = _currentFocusSettings.asStateFlow()
+
+    private val _currentVerbositySettings = MutableStateFlow(VerbositySettings())
+    val currentVerbositySettings: StateFlow<VerbositySettings> = _currentVerbositySettings.asStateFlow()
+
+    private val _currentExtensions = MutableStateFlow<List<CustomExtension>>(emptyList())
+    val currentExtensions: StateFlow<List<CustomExtension>> = _currentExtensions.asStateFlow()
+
+    private val _currentExtensionApiKeys = MutableStateFlow(ExtensionApiKeys())
+    val currentExtensionApiKeys: StateFlow<ExtensionApiKeys> = _currentExtensionApiKeys.asStateFlow()
 
     private val _currentGestureBindings = MutableStateFlow(DefaultBindings.gestures())
     val currentGestureBindings: StateFlow<Map<String, GestureBinding>> = _currentGestureBindings.asStateFlow()
@@ -176,7 +188,9 @@ class AppContainer(context: Context) {
         },
         onBrightnessDelta = { delta ->
             _windowBrightness.value = (_windowBrightness.value + delta).coerceIn(0.15f, 1.0f)
-        }
+        },
+        apiKeysProvider = { _currentExtensionApiKeys.value },
+        routinesProvider = { _currentRoutines.value }
     )
 
     val sensorGestureDetector = SensorGestureDetector(appContext) { gestureType ->
@@ -208,6 +222,23 @@ class AppContainer(context: Context) {
             preferencesRepository.focusSettings.collect { focus ->
                 _currentFocusSettings.value = focus
                 ScreenReaderAccessibilityService.activeService.value?.applyFocusSettings(focus)
+            }
+        }
+        appScope.launch {
+            preferencesRepository.verbositySettings.collect { verbosity ->
+                _currentVerbositySettings.value = verbosity
+                ttsManager.currentVerbositySettings = verbosity
+                ScreenReaderAccessibilityService.activeService.value?.applyVerbositySettings(verbosity)
+            }
+        }
+        appScope.launch {
+            preferencesRepository.extensions.collect { list ->
+                _currentExtensions.value = list
+            }
+        }
+        appScope.launch {
+            preferencesRepository.extensionApiKeys.collect { keys ->
+                _currentExtensionApiKeys.value = keys
             }
         }
         appScope.launch {

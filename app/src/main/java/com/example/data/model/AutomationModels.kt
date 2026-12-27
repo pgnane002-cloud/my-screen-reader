@@ -27,7 +27,11 @@ enum class StepKind(
     VOLUME_UP("volume_up", "Volume Up", "Increase volume one step"),
     VOLUME_DOWN("volume_down", "Volume Down", "Decrease volume one step"),
     CURRENT_TIME("current_time", "Speak Current Time", "Read date and time out loud"),
-    BATTERY_LEVEL("battery_level", "Speak Battery Level", "Read battery percentage out loud");
+    BATTERY_LEVEL("battery_level", "Speak Battery Level", "Read battery percentage out loud"),
+    WEB_SEARCH("web_search", "Search the Web", "Find real answers online and read them aloud", needsTextValue = true),
+    YOUTUBE_SEARCH("youtube_search", "Search YouTube", "Uses your own YouTube API key, or opens YouTube search", needsTextValue = true),
+    GEMINI_ASK("gemini_ask", "Ask Gemini", "Uses your own Gemini API key to answer a prompt aloud", needsTextValue = true),
+    RUN_ROUTINE("run_routine", "Run Saved Routine", "Run another saved routine by name", needsTextValue = true);
 
     companion object {
         fun fromId(id: String): StepKind? = entries.find { it.id == id }
@@ -76,6 +80,10 @@ data class RoutineStep(
             StepKind.CALL_NUMBER -> "Call number: $displayValue"
             StepKind.OPEN_LINK -> "Open link: $displayValue"
             StepKind.IF_TEXT_FOUND_TAP -> "If \"$displayValue\" found, tap it"
+            StepKind.WEB_SEARCH -> "Search web for: \"$displayValue\""
+            StepKind.YOUTUBE_SEARCH -> "Search YouTube for: \"$displayValue\""
+            StepKind.GEMINI_ASK -> "Ask Gemini: \"$displayValue\""
+            StepKind.RUN_ROUTINE -> "Run saved routine: $displayValue"
             else -> kind.label
         }
     }

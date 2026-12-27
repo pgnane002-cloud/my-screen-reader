@@ -11,6 +11,8 @@ import com.example.data.model.SpeechLanguage
 import com.example.data.model.SpeechSettings
 import com.example.data.model.TtsEngineOption
 import com.example.data.model.TtsVoiceOption
+import com.example.data.model.VerbositySettings
+import com.example.service.VerbosityFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +33,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var isReady = false
     private var currentSettings = SpeechSettings()
+    @Volatile
+    var currentVerbositySettings: VerbositySettings = VerbositySettings()
     private var activeEnginePackage: String = ""
     private val utteranceCallbacks = mutableMapOf<String, () -> Unit>()
 
@@ -427,17 +431,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             speak("Nothing to spell yet.", recordAsLast = false)
             return
         }
-        val spelled = word.toCharArray().joinToString(separator = ", ") { ch ->
-            when {
-                ch == ' ' -> "space"
-                ch == '.' -> "period"
-                ch == ',' -> "comma"
-                ch == '?' -> "question mark"
-                ch == '!' -> "exclamation mark"
-                ch.isUpperCase() -> "capital $ch"
-                else -> ch.toString()
-            }
-        }
+        val spelled = VerbosityFormatter.spellWord(word, currentVerbositySettings)
         speak("Spelling $word: $spelled", flushQueue = true, recordAsLast = false)
     }
 

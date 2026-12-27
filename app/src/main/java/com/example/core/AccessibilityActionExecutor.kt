@@ -15,10 +15,14 @@ import com.example.data.DeviceInfoProvider
 import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.CameraExploreMode
+import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.GestureBinding
 import com.example.data.model.ReadingGranularity
+import com.example.data.model.RoutineStep
 import com.example.data.model.StepKind
 import com.example.data.model.TouchRecordAction
+import com.example.extensions.ExtensionExecutor
+import com.example.extensions.ExtensionStepResult
 import com.example.service.ScreenReaderAccessibilityService
 import com.example.service.ScrollMotionSample
 import kotlinx.coroutines.delay
@@ -36,7 +40,9 @@ class AccessibilityActionExecutor(
     private val hapticAudioEngine: HapticAudioEngine,
     private val deviceInfoProvider: DeviceInfoProvider,
     private val onStartVoiceTyping: () -> Unit,
-    private val onBrightnessDelta: (Float) -> Unit
+    private val onBrightnessDelta: (Float) -> Unit,
+    private val apiKeysProvider: () -> ExtensionApiKeys = { ExtensionApiKeys() },
+    private val routinesProvider: () -> List<AutomationRoutine> = { emptyList() }
 ) {
     private val appContext = context.applicationContext
     private var torchEnabled = false
@@ -190,47 +196,139 @@ class AccessibilityActionExecutor(
             return
         }
 
-        // Step-by-step plain-language routine
+        // Step-by-step plain-language routine / extension
+        val apiKeys = apiKeysProvider()
+        val allRoutines = routinesProvider()
         for (step in routine.steps) {
-            val kind = StepKind.fromId(step.kindId) ?: continue
-            when (kind) {
-                StepKind.OPEN_APP -> {
-                    launchAppByPackageOrName(step.displayValue)
-                    delay(800L)
-                }
-                StepKind.WAIT_SECONDS -> delay(step.numericValue.coerceIn(1, 30) * 1000L)
-                StepKind.TAP_CENTER -> service?.dispatchTapPercent(50f, 50f)
-                StepKind.TAP_PERCENT -> service?.dispatchTapPercent(step.xPercent, step.yPercent)
-                StepKind.LONG_PRESS_PERCENT -> service?.dispatchTapPercent(step.xPercent, step.yPercent, 750L)
-                StepKind.SWIPE_DIRECTION -> {
-                    when (step.displayValue.trim().lowercase()) {
-                        "up" -> service?.dispatchSwipePercent(50f, 75f, 50f, 25f)
-                        "left" -> service?.dispatchSwipePercent(80f, 50f, 20f, 50f)
-                        "right" -> service?.dispatchSwipePercent(20f, 50f, 80f, 50f)
-                        else -> service?.dispatchSwipePercent(50f, 25f, 50f, 75f)
-                    }
-                }
-                StepKind.TYPE_TEXT -> service?.insertText(step.displayValue)
-                StepKind.SPEAK_TEXT -> ttsManager.speak(step.displayValue)
-                StepKind.CALL_NUMBER -> placeCall(step.displayValue)
-                StepKind.OPEN_LINK -> openLink(step.displayValue)
-                StepKind.IF_TEXT_FOUND_TAP -> {
-                    val found = service?.findAndClickByText(step.displayValue) == true
-                    if (!found) {
-                        ttsManager.speak("Could not find ${step.displayValue} on screen.")
-                    }
-                }
-                StepKind.GO_HOME -> service?.goHome()
-                StepKind.GO_BACK -> service?.goBack()
-                StepKind.TOGGLE_TORCH -> toggleTorch()
-                StepKind.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
-                StepKind.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER)
-                StepKind.CURRENT_TIME -> ttsManager.speak(deviceInfoProvider.getCurrentTimeText())
-                StepKind.BATTERY_LEVEL -> ttsManager.speak(deviceInfoProvider.getBatteryStatusText())
+            val result = executeSingleStep(step, apiKeys, allRoutines, excludeRoutineId = routine.id)
+            if (result.spokenMessage.isNotBlank() && StepKind.fromId(step.kindId) in setOf(
+                    StepKind.WEB_SEARCH,
+                    StepKind.YOUTUBE_SEARCH,
+                    StepKind.GEMINI_ASK
+                )
+            ) {
+                ttsManager.speak(result.spokenMessage)
             }
             delay(250L)
         }
         ttsManager.speak("Finished ${routine.name}")
+    }
+
+    /**
+     * Runs one RoutineStep directly. Used both by normal execution and by the
+     * Extension Builder's step-by-step test before saving.
+     */
+    suspend fun executeSingleStep(
+        step: RoutineStep,
+        apiKeys: ExtensionApiKeys = apiKeysProvider(),
+        allRoutines: List<AutomationRoutine> = routinesProvider(),
+        excludeRoutineId: String = ""
+    ): ExtensionStepResult {
+        val service = ScreenReaderAccessibilityService.activeService.value
+        val kind = StepKind.fromId(step.kindId)
+            ?: return ExtensionStepResult(false, "Unknown step type.")
+        return when (kind) {
+            StepKind.OPEN_APP -> {
+                launchAppByPackageOrName(step.displayValue)
+                delay(700L)
+                ExtensionStepResult(true, "Opened app: ${step.displayValue}")
+            }
+            StepKind.WAIT_SECONDS -> {
+                val secs = step.numericValue.coerceIn(1, 30)
+                delay(secs * 1000L)
+                ExtensionStepResult(true, "Waited $secs seconds.")
+            }
+            StepKind.TAP_CENTER -> {
+                val ok = service?.dispatchTapPercent(50f, 50f) == true
+                ExtensionStepResult(ok, if (ok) "Tapped center of screen." else "Turn on MyScreenReader in Accessibility Settings to tap the screen.")
+            }
+            StepKind.TAP_PERCENT -> {
+                val ok = service?.dispatchTapPercent(step.xPercent, step.yPercent) == true
+                ExtensionStepResult(ok, if (ok) "Tapped spot on screen." else "Turn on MyScreenReader in Accessibility Settings to tap the screen.")
+            }
+            StepKind.LONG_PRESS_PERCENT -> {
+                val ok = service?.dispatchTapPercent(step.xPercent, step.yPercent, 750L) == true
+                ExtensionStepResult(ok, if (ok) "Pressed and held spot." else "Turn on MyScreenReader in Accessibility Settings to hold the screen.")
+            }
+            StepKind.SWIPE_DIRECTION -> {
+                val ok = when (step.displayValue.trim().lowercase()) {
+                    "up" -> service?.dispatchSwipePercent(50f, 75f, 50f, 25f) == true
+                    "left" -> service?.dispatchSwipePercent(80f, 50f, 20f, 50f) == true
+                    "right" -> service?.dispatchSwipePercent(20f, 50f, 80f, 50f) == true
+                    else -> service?.dispatchSwipePercent(50f, 25f, 50f, 75f) == true
+                }
+                ExtensionStepResult(ok, if (ok) "Swiped ${step.displayValue.ifBlank { "Down" }}." else "Turn on MyScreenReader in Accessibility Settings to swipe.")
+            }
+            StepKind.TYPE_TEXT -> {
+                val ok = service?.insertText(step.displayValue) == true
+                ExtensionStepResult(ok, if (ok) "Typed: ${step.displayValue}" else "No typing box focused to type into.")
+            }
+            StepKind.SPEAK_TEXT -> {
+                ttsManager.speak(step.displayValue)
+                ExtensionStepResult(true, "Spoke: ${step.displayValue}")
+            }
+            StepKind.CALL_NUMBER -> {
+                placeCall(step.displayValue)
+                ExtensionStepResult(true, "Opened phone call for ${step.displayValue}.")
+            }
+            StepKind.OPEN_LINK -> {
+                openLink(step.displayValue)
+                ExtensionStepResult(true, "Opened link: ${step.displayValue}.")
+            }
+            StepKind.IF_TEXT_FOUND_TAP -> {
+                val found = service?.findAndClickByText(step.displayValue) == true
+                val msg = if (found) "Found and tapped ${step.displayValue}." else "Could not find ${step.displayValue} on screen."
+                if (!found) ttsManager.speak(msg)
+                ExtensionStepResult(found, msg)
+            }
+            StepKind.GO_HOME -> {
+                val ok = service?.goHome() == true
+                ExtensionStepResult(ok, if (ok) "Went to Home screen." else "Turn on MyScreenReader in Accessibility Settings first.")
+            }
+            StepKind.GO_BACK -> {
+                val ok = service?.goBack() == true
+                ExtensionStepResult(ok, if (ok) "Went Back." else "Turn on MyScreenReader in Accessibility Settings first.")
+            }
+            StepKind.TOGGLE_TORCH -> {
+                toggleTorch()
+                ExtensionStepResult(true, if (torchEnabled) "Flashlight turned on." else "Flashlight turned off.")
+            }
+            StepKind.VOLUME_UP -> {
+                adjustVolume(AudioManager.ADJUST_RAISE)
+                ExtensionStepResult(true, "Turned volume up.")
+            }
+            StepKind.VOLUME_DOWN -> {
+                adjustVolume(AudioManager.ADJUST_LOWER)
+                ExtensionStepResult(true, "Turned volume down.")
+            }
+            StepKind.CURRENT_TIME -> {
+                val time = deviceInfoProvider.getCurrentTimeText()
+                ttsManager.speak(time)
+                ExtensionStepResult(true, time)
+            }
+            StepKind.BATTERY_LEVEL -> {
+                val battery = deviceInfoProvider.getBatteryStatusText()
+                ttsManager.speak(battery)
+                ExtensionStepResult(true, battery)
+            }
+            StepKind.WEB_SEARCH -> ExtensionExecutor.searchWeb(step.displayValue)
+            StepKind.YOUTUBE_SEARCH -> ExtensionExecutor.searchYouTube(step.displayValue, apiKeys)
+            StepKind.GEMINI_ASK -> ExtensionExecutor.askGemini(step.displayValue, apiKeys)
+            StepKind.RUN_ROUTINE -> {
+                val target = allRoutines.firstOrNull {
+                    it.id != excludeRoutineId &&
+                        (it.id == step.displayValue || it.name.equals(step.displayValue, ignoreCase = true))
+                }
+                if (target != null) {
+                    executeRoutine(target)
+                    ExtensionStepResult(true, "Ran saved routine: ${target.name}.")
+                } else {
+                    val msg = "Could not find saved routine named ${step.displayValue}."
+                    ttsManager.speak(msg)
+                    ExtensionStepResult(false, msg)
+                }
+            }
+        }
     }
 
     private fun requireService(
