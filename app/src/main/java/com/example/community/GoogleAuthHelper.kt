@@ -10,7 +10,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -36,11 +35,15 @@ object GoogleAuthHelper {
      * Fails quietly without prompting if the user hasn't signed in before.
      */
     suspend fun attemptAutoSignIn(context: Context): Result<String?> {
-        if (Firebase.auth.currentUser != null) {
-            return Result.success(Firebase.auth.currentUser?.uid)
+        if (!CommunityFirebaseProvider.isConfigured(context)) {
+            return Result.success(null)
+        }
+        val existingUid = CommunityFirebaseProvider.safeCurrentUid(context)
+        if (existingUid != null) {
+            return Result.success(existingUid)
         }
         val activity = context.findActivity() ?: return Result.success(null)
-        val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
+        val serverClientId = CommunityFirebaseProvider.getWebClientId(context)
         if (serverClientId.isNullOrBlank()) return Result.success(null)
 
         return try {
@@ -83,9 +86,9 @@ object GoogleAuthHelper {
     suspend fun signInWithGoogle(context: Context): Result<String> {
         val activity = context.findActivity()
             ?: return Result.failure(IllegalStateException("Could not open sign-in screen. Please restart the app and try again."))
-        val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
-        if (serverClientId.isNullOrBlank()) {
-            return Result.failure(IllegalStateException("Google Sign-In is not configured for this build."))
+        val serverClientId = CommunityFirebaseProvider.getWebClientId(context)
+        if (!CommunityFirebaseProvider.isConfigured(context) || serverClientId.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Community is not connected yet. Firebase is not set up in this build."))
         }
 
         return try {

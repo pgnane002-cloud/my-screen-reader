@@ -92,6 +92,9 @@ fun CommunityEntryScreen(
     val db = remember { CommunityFirebaseProvider.getDatabase(context) }
 
     if (db == null) {
+        LaunchedEffect(Unit) {
+            mainViewModel.speak("Community is not connected yet. Firebase is not set up in this build. Demo Phone and all other features work normally.")
+        }
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -100,10 +103,14 @@ fun CommunityEntryScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("community_unconnected_back")) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
-                Text("Community", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "Community",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.semantics { heading() }
+                )
             }
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -111,24 +118,33 @@ fun CommunityEntryScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Community backend is not connected",
+                        "Community is not connected yet",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "This app does not show fake or dummy members. Please connect Firebase to use member search, requests, messages, and calls.",
+                        "Firebase is not set up in this build. This app never shows fake or dummy members. Demo Phone, Grantha Library, Gestures, and all other features work normally.",
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    Button(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("community_unconnected_go_back")
+                    ) {
+                        Text("Go Back")
+                    }
                 }
             }
         }
         return
     }
 
-    var currentUid by remember { mutableStateOf(Firebase.auth.currentUser?.uid) }
+    var currentUid by remember { mutableStateOf(CommunityFirebaseProvider.safeCurrentUid(context)) }
     var authBusy by remember { mutableStateOf(false) }
     var authMessage by remember { mutableStateOf("") }
 
@@ -136,8 +152,8 @@ fun CommunityEntryScreen(
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUid = auth.currentUser?.uid
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        runCatching { Firebase.auth.addAuthStateListener(listener) }
+        onDispose { runCatching { Firebase.auth.removeAuthStateListener(listener) } }
     }
 
     LaunchedEffect(Unit) {
@@ -319,9 +335,10 @@ private fun CommunityDashboard(
     var reportReason by remember { mutableStateOf("Unwanted contact") }
     var reportDetails by remember { mutableStateOf("") }
 
+    val context = LocalContext.current
     LaunchedEffect(profileLoaded, myProfile) {
         if (profileLoaded && myProfile == null) {
-            profileName = Firebase.auth.currentUser?.displayName?.take(60).orEmpty()
+            profileName = CommunityFirebaseProvider.safeCurrentDisplayName(context)
             profileVisible = true
             showProfileDialog = true
             mainViewModel.speak("Welcome to Community. Choose your display name and whether others can see you.")

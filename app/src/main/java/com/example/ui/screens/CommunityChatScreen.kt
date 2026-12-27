@@ -71,7 +71,7 @@ fun CommunityChatScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val myUid = Firebase.auth.currentUser?.uid.orEmpty()
+    val myUid = remember { runCatching { Firebase.auth.currentUser?.uid.orEmpty() }.getOrDefault("") }
     val messages by communityVm.messages.collectAsStateWithLifecycle()
     val voiceHelper = remember(context) { VoiceNoteHelper(context) }
 

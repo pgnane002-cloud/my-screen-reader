@@ -1,7 +1,6 @@
 package com.example.community
 
 import android.content.Context
-import com.example.R
 import com.example.data.model.BlockEntry
 import com.example.data.model.CallSession
 import com.example.data.model.ChatMessage
@@ -10,6 +9,7 @@ import com.example.data.model.CommunityIds
 import com.example.data.model.CommunityProfile
 import com.example.data.model.ContactRequest
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -22,12 +22,47 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
 object CommunityFirebaseProvider {
+    private fun lookupStringResource(context: Context, name: String): String? {
+        return runCatching {
+            val resId = context.resources.getIdentifier(name, "string", context.packageName)
+            if (resId == 0) return null
+            context.getString(resId).trim().takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    fun getWebClientId(context: Context): String? =
+        lookupStringResource(context, "default_web_client_id")
+
+    fun getDatabaseId(context: Context): String? =
+        lookupStringResource(context, "firestore_database_id")
+
+    fun isConfigured(context: Context): Boolean {
+        return runCatching {
+            val hasApp = FirebaseApp.getApps(context).isNotEmpty()
+            hasApp && getDatabaseId(context) != null && getWebClientId(context) != null
+        }.getOrDefault(false)
+    }
+
     fun getDatabase(context: Context): FirebaseFirestore? {
         return runCatching {
-            val dbId = context.getString(R.string.firestore_database_id).trim()
-            if (dbId.isBlank()) return null
+            if (!isConfigured(context)) return null
+            val dbId = getDatabaseId(context) ?: return null
             FirebaseFirestore.getInstance(dbId)
         }.getOrNull()
+    }
+
+    fun safeCurrentUid(context: Context): String? {
+        return runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) return null
+            Firebase.auth.currentUser?.uid
+        }.getOrNull()
+    }
+
+    fun safeCurrentDisplayName(context: Context): String {
+        return runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) return ""
+            Firebase.auth.currentUser?.displayName?.take(60).orEmpty()
+        }.getOrDefault("")
     }
 }
 
@@ -37,11 +72,11 @@ class CommunityRepository(
     private val estimate = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
     private fun requireUid(): String {
-        return Firebase.auth.currentUser?.uid
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
             ?: throw IllegalStateException("Please sign in with Google first.")
     }
 
-    fun currentUid(): String? = Firebase.auth.currentUser?.uid
+    fun currentUid(): String? = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
 
     fun observeMyProfile(uid: String): Flow<CommunityProfile?> = callbackFlow {
         val reg = db.collection("community_profiles").document(uid)

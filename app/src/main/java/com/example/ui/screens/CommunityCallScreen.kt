@@ -72,7 +72,7 @@ fun CommunityCallScreen(
     }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val myUid = Firebase.auth.currentUser?.uid.orEmpty()
+    val myUid = remember { runCatching { Firebase.auth.currentUser?.uid.orEmpty() }.getOrDefault("") }
     val calls by communityVm.calls.collectAsStateWithLifecycle()
     val call = calls.firstOrNull { it.id == callId }
 
