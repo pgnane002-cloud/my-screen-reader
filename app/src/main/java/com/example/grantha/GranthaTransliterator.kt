@@ -235,6 +235,9 @@ object GranthaTransliterator {
         "magha", "sriharsha", "banabhatta", "annambhatta"
     )
 
+    private val nonAlnumSpaceRegex = GranthaDocumentParser.safeRegex("[^a-z0-9\\s]")
+    private val multiWhitespaceRegex = GranthaDocumentParser.safeRegex("\\s+")
+
     fun parseQuery(rawInput: String): ParsedQuery {
         val raw = rawInput.trim()
         val lowerRaw = raw.lowercase()
@@ -246,8 +249,8 @@ object GranthaTransliterator {
             else -> lowerRaw
         }
         val normalizedLatin = latinFromInput
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .let { s -> nonAlnumSpaceRegex?.let { rx -> runCatching { s.replace(rx, " ") }.getOrDefault(s) } ?: s }
+            .let { s -> multiWhitespaceRegex?.let { rx -> runCatching { s.replace(rx, " ") }.getOrDefault(s) } ?: s }
             .trim()
 
         val wantsCommentary = commentaryKeywords.any { lowerRaw.contains(it) || normalizedLatin.contains(it) }

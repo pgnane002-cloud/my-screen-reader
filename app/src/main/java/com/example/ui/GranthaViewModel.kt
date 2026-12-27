@@ -279,6 +279,9 @@ class GranthaViewModel(application: Application) : AndroidViewModel(application)
                         append(state.result.title)
                         if (state.result.author.isNotBlank()) append(", by ${state.result.author}")
                         append(", from ${state.result.source.displayName}. ")
+                        if (state.warning.isNotBlank()) {
+                            append(state.warning).append(" ")
+                        }
                         if (state.previewShlokas.isNotEmpty()) {
                             append("Preview of first ${state.previewShlokas.size} shlokas: ")
                             state.previewShlokas.forEach { s ->
@@ -318,10 +321,10 @@ class GranthaViewModel(application: Application) : AndroidViewModel(application)
                 tts.speak("Download 100 percent complete. Open book.")
                 _toastMessage.tryEmit("Saved offline: ${savedMeta.title}")
             }.onFailure { err ->
-                val msg = err.message ?: "Download failed."
+                val msg = sanitizeUserError(err.message, "Download failed, please try another source.")
                 _downloadState.value = GranthaDownloadState.Error(msg)
                 earcons.play(EarconType.CANNOT_MOVE)
-                tts.speak("Download failed. $msg")
+                tts.speak(msg)
             }
         }
     }
@@ -343,12 +346,26 @@ class GranthaViewModel(application: Application) : AndroidViewModel(application)
                 _toastMessage.tryEmit(msg)
                 tts.speak(msg)
             }.onFailure { err ->
-                val msg = err.message ?: "Could not import that file."
+                val msg = sanitizeUserError(err.message, "Could not import that file. Please try another file.")
                 _downloadState.value = GranthaDownloadState.Error(msg)
                 earcons.play(EarconType.CANNOT_MOVE)
                 tts.speak(msg)
             }
         }
+    }
+
+    private fun sanitizeUserError(raw: String?, fallback: String): String {
+        val msg = raw.orEmpty()
+        val isTechnical = msg.isBlank() ||
+            msg.contains("regexp", ignoreCase = true) ||
+            msg.contains("regex", ignoreCase = true) ||
+            msg.contains("PatternSyntax", ignoreCase = true) ||
+            msg.contains("JSONException", ignoreCase = true) ||
+            msg.contains("NullPointer", ignoreCase = true) ||
+            msg.contains("Exception", ignoreCase = true) ||
+            msg.contains("(?s)") ||
+            msg.contains("index ", ignoreCase = true)
+        return if (isTechnical) fallback else msg
     }
 
     fun deleteDownloadedBook(bookId: String, title: String) {

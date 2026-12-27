@@ -118,37 +118,74 @@ class GranthaRemoteApi(private val context: Context) {
         }
         return withContext(Dispatchers.IO) {
             runCatching {
-                val (cleanText, formatNote) = fetchRawTextForResult(result)
+                val fetched = fetchRawTextForResult(result)
+                val cleanText = fetched.text
                 if (cleanText.isBlank()) {
                     return@runCatching GranthaPreviewState.Error(
                         result,
-                        "Could not read text preview from ${result.source.displayName}. This item may be scanned images only or temporarily unavailable."
+                        "Preview failed, please try another source."
                     )
                 }
-                val parsed = GranthaDocumentParser.parseIntoGrantha(cleanText, result.title)
-                val firstThree = parsed.shlokas.take(3)
+                val parsed = try {
+                    GranthaDocumentParser.parseIntoGrantha(cleanText, result.title)
+                } catch (_: Throwable) {
+                    null
+                }
+
+                val usedFallback = fetched.usedRawFallback || parsed == null || parsed.shlokas.isEmpty()
+                val previewShlokas = if (parsed != null && parsed.shlokas.isNotEmpty()) {
+                    parsed.shlokas.take(3)
+                } else {
+                    // Show raw text chunks instead of failing preview
+                    cleanText.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .take(6)
+                        .chunked(2)
+                        .take(3)
+                        .mapIndexed { idx, lines ->
+                            com.example.data.model.GranthaShloka(
+                                number = idx + 1,
+                                label = "Excerpt ${idx + 1}",
+                                chapterIndex = 0,
+                                chapterTitle = result.title,
+                                text = lines.joinToString("\n").take(320),
+                                padas = lines,
+                                meaning = ""
+                            )
+                        }
+                }
+                val detectedLang = parsed?.detectedLanguage ?: result.language
+                val hasMeaning = parsed?.hasMeaning ?: result.hasMeaning
+                val warningMsg = if (usedFallback) {
+                    "Preview could not be cleaned, showing book as it is."
+                } else {
+                    parsed?.warning.orEmpty()
+                }
                 val details = buildString {
                     append(result.title)
                     if (result.author.isNotBlank()) append(" • Author: ").append(result.author)
                     append("\nSource: ").append(result.source.displayName)
-                    append(" • Language: ").append(parsed.detectedLanguage.displayName)
-                    if (parsed.hasMeaning) append(" • Includes meaning/commentary")
-                    if (parsed.shlokas.isNotEmpty()) append("\nEstimated items: ${parsed.shlokas.size} across ${parsed.chapters.size} section(s)")
-                    if (formatNote.isNotBlank()) append("\n").append(formatNote)
+                    append(" • Language: ").append(detectedLang.displayName)
+                    if (hasMeaning) append(" • Includes meaning/commentary")
+                    if (parsed != null && parsed.shlokas.isNotEmpty()) {
+                        append("\nEstimated items: ${parsed.shlokas.size} across ${parsed.chapters.size} section(s)")
+                    }
+                    if (fetched.formatHint.isNotBlank()) append("\nFormat: ").append(fetched.formatHint)
                 }
                 GranthaPreviewState.Ready(
                     result = result.copy(
-                        language = parsed.detectedLanguage,
-                        hasMeaning = parsed.hasMeaning || result.hasMeaning
+                        language = detectedLang,
+                        hasMeaning = hasMeaning
                     ),
                     detailsText = details,
-                    previewShlokas = firstThree,
-                    warning = parsed.warning
+                    previewShlokas = previewShlokas,
+                    warning = warningMsg
                 )
             }.getOrElse { err ->
                 GranthaPreviewState.Error(
                     result,
-                    err.message ?: "Could not load preview from ${result.source.displayName}."
+                    toFriendlyError(err, "Preview failed, please try another source.")
                 )
             }
         }
@@ -158,19 +195,60 @@ class GranthaRemoteApi(private val context: Context) {
         result: GranthaSearchResult,
         onProgress: (percent: Int, stage: String) -> Unit
     ): Result<GranthaBookContent> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             if (!hasInternetConnection()) {
-                error("No internet connection. Download cancelled.")
+                return@withContext Result.failure(IllegalStateException("No internet connection. Download cancelled."))
             }
             onProgress(25, "Connecting to ${result.source.displayName}...")
-            val (cleanText, formatHint) = fetchRawTextForResult(result)
+            val fetched = fetchRawTextForResult(result)
+            val cleanText = fetched.text
             if (cleanText.isBlank()) {
-                error("No readable text could be downloaded from ${result.source.displayName}. Please try another source.")
+                return@withContext Result.failure(
+                    IllegalStateException("No readable text could be downloaded from ${result.source.displayName}. Please try another source.")
+                )
             }
             onProgress(50, "Cleaning HTML, tags, and formatting...")
-            val parsed = GranthaDocumentParser.parseIntoGrantha(cleanText, result.title)
-            if (parsed.shlokas.isEmpty()) {
-                error("The downloaded page did not contain readable shlokas or paragraphs.")
+            val parsed = try {
+                GranthaDocumentParser.parseIntoGrantha(cleanText, result.title)
+            } catch (_: Throwable) {
+                null
+            }
+            val finalShlokas = if (parsed != null && parsed.shlokas.isNotEmpty()) {
+                parsed.shlokas
+            } else {
+                // Fall back to saving raw readable paragraphs so download still succeeds
+                cleanText.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .chunked(3)
+                    .mapIndexed { idx, lines ->
+                        com.example.data.model.GranthaShloka(
+                            number = idx + 1,
+                            label = "Part ${idx + 1}",
+                            chapterIndex = 0,
+                            chapterTitle = result.title,
+                            text = lines.joinToString("\n"),
+                            padas = lines,
+                            meaning = ""
+                        )
+                    }
+            }
+            if (finalShlokas.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("The downloaded book did not contain readable text. Please try another source.")
+                )
+            }
+            val finalChapters = if (parsed != null && parsed.chapters.isNotEmpty()) {
+                parsed.chapters
+            } else {
+                listOf(
+                    com.example.data.model.GranthaChapter(
+                        index = 0,
+                        title = result.title,
+                        startShlokaIndex = 0,
+                        shlokaCount = finalShlokas.size
+                    )
+                )
             }
             onProgress(75, "Splitting into chapters and shlokas...")
             val bookId = "bk_${result.source.id}_${sha1Short(result.remoteKey)}"
@@ -180,22 +258,42 @@ class GranthaRemoteApi(private val context: Context) {
                 author = result.author.ifBlank { "Unknown" },
                 sourceId = result.source.id,
                 sourceUrl = result.sourceUrl,
-                languageId = parsed.detectedLanguage.id,
-                hasMeaning = parsed.hasMeaning || result.hasMeaning,
+                languageId = (parsed?.detectedLanguage ?: result.language).id,
+                hasMeaning = (parsed?.hasMeaning ?: false) || result.hasMeaning,
                 isCommentary = result.isCommentary,
                 categoryId = result.category.id.takeIf { it != GranthaCategory.ALL.id }
                     ?: GranthaDocumentParser.inferCategory(result.title, cleanText.take(600)).id,
-                totalShlokas = parsed.shlokas.size,
-                totalChapters = parsed.chapters.size,
-                fileFormat = formatHint.ifBlank { "TEXT" }
+                totalShlokas = finalShlokas.size,
+                totalChapters = finalChapters.size,
+                fileFormat = fetched.formatHint.ifBlank { "TEXT" }
             )
             onProgress(100, "Download complete!")
-            GranthaBookContent(
-                meta = meta,
-                chapters = parsed.chapters,
-                shlokas = parsed.shlokas
+            Result.success(
+                GranthaBookContent(
+                    meta = meta,
+                    chapters = finalChapters,
+                    shlokas = finalShlokas
+                )
+            )
+        } catch (err: Throwable) {
+            Result.failure(
+                IllegalStateException(toFriendlyError(err, "Download failed, please try another source."))
             )
         }
+    }
+
+    private fun toFriendlyError(err: Throwable?, fallback: String): String {
+        val msg = err?.message.orEmpty()
+        val isTechnical = msg.isBlank() ||
+            msg.contains("regexp", ignoreCase = true) ||
+            msg.contains("regex", ignoreCase = true) ||
+            msg.contains("PatternSyntax", ignoreCase = true) ||
+            msg.contains("JSONException", ignoreCase = true) ||
+            msg.contains("NullPointer", ignoreCase = true) ||
+            msg.contains("Exception", ignoreCase = true) ||
+            msg.contains("(?s)") ||
+            msg.contains("index ", ignoreCase = true)
+        return if (isTechnical) fallback else msg
     }
 
     // ---- Source 1 & 2: Wikisource MediaWiki API (sa & te) ----
@@ -376,7 +474,10 @@ class GranthaRemoteApi(private val context: Context) {
             } ?: runCatching { cacheFile.readText() }.getOrNull()
         } ?: return emptyList()
 
-        val anchorRegex = Regex("(?is)<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")
+        val anchorRegex = GranthaDocumentParser.safeRegex(
+            "<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ) ?: return emptyList()
         val items = mutableListOf<CatalogItem>()
         for (m in anchorRegex.findAll(html)) {
             val href = m.groupValues[1].trim()
@@ -437,8 +538,14 @@ class GranthaRemoteApi(private val context: Context) {
         }
     }
 
+    private data class FetchedBookText(
+        val text: String,
+        val formatHint: String,
+        val usedRawFallback: Boolean = false
+    )
+
     // ---- Fetch full readable text per source ----
-    private fun fetchRawTextForResult(result: GranthaSearchResult): Pair<String, String> {
+    private fun fetchRawTextForResult(result: GranthaSearchResult): FetchedBookText {
         return when (result.source) {
             GranthaSource.WIKISOURCE_SA -> fetchWikisourcePage("sa.wikisource.org", result.remoteKey)
             GranthaSource.WIKISOURCE_TE -> fetchWikisourcePage("te.wikisource.org", result.remoteKey)
@@ -446,18 +553,19 @@ class GranthaRemoteApi(private val context: Context) {
             GranthaSource.SANSKRIT_DOCS, GranthaSource.GRETIL -> {
                 val raw = httpGetText(result.remoteKey, timeoutMs = 20_000)
                     ?: error("Could not download from ${result.source.displayName}.")
-                val cleaned = if (result.remoteKey.endsWith(".txt", true)) {
-                    GranthaDocumentParser.parsePlainText(raw) to "TXT"
+                if (result.remoteKey.endsWith(".txt", true)) {
+                    val cleaned = GranthaDocumentParser.parsePlainTextSafe(raw)
+                    FetchedBookText(cleaned.text, "TXT", cleaned.usedRawFallback)
                 } else {
-                    GranthaDocumentParser.parseHtmlToCleanText(raw) to "HTML"
+                    val cleaned = GranthaDocumentParser.parseHtmlToCleanTextSafe(raw)
+                    FetchedBookText(cleaned.text, "HTML", cleaned.usedRawFallback)
                 }
-                cleaned
             }
-            GranthaSource.LOCAL_IMPORT -> "" to "LOCAL"
+            GranthaSource.LOCAL_IMPORT -> FetchedBookText("", "LOCAL")
         }
     }
 
-    private fun fetchWikisourcePage(domain: String, pageTitle: String): Pair<String, String> {
+    private fun fetchWikisourcePage(domain: String, pageTitle: String): FetchedBookText {
         val enc = URLEncoder.encode(pageTitle, "UTF-8")
         val apiUrl = "https://$domain/w/api.php?action=parse&page=$enc&prop=text&disablelimitreport=1&format=json"
         val body = httpGetText(apiUrl, timeoutMs = 18_000)
@@ -473,15 +581,17 @@ class GranthaRemoteApi(private val context: Context) {
                 val firstKey = pages.keys().asSequence().firstOrNull()
                 val extract = if (firstKey != null) pages.optJSONObject(firstKey)?.optString("extract", "").orEmpty() else ""
                 if (extract.isNotBlank()) {
-                    return GranthaDocumentParser.parsePlainText(extract) to "TEXT"
+                    val cleaned = GranthaDocumentParser.parsePlainTextSafe(extract)
+                    return FetchedBookText(cleaned.text, "TEXT", cleaned.usedRawFallback)
                 }
             }
-            return "" to "HTML"
+            return FetchedBookText("", "HTML")
         }
-        return GranthaDocumentParser.parseHtmlToCleanText(html) to "HTML"
+        val cleaned = GranthaDocumentParser.parseHtmlToCleanTextSafe(html)
+        return FetchedBookText(cleaned.text, "HTML", cleaned.usedRawFallback)
     }
 
-    private fun fetchArchiveOrgText(identifier: String): Pair<String, String> {
+    private fun fetchArchiveOrgText(identifier: String): FetchedBookText {
         val metaBody = httpGetText("https://archive.org/metadata/$identifier", timeoutMs = 15_000)
             ?: error("Could not load file list from Archive.org.")
         val files = JSONObject(metaBody).optJSONArray("files")
@@ -516,17 +626,20 @@ class GranthaRemoteApi(private val context: Context) {
                 if (text.isBlank()) {
                     error("This Archive.org PDF is scanned images without selectable text. Please try a Wikisource or Sanskrit Documents copy instead.")
                 }
-                GranthaDocumentParser.parsePlainText(text) to "PDF"
+                val cleaned = GranthaDocumentParser.parsePlainTextSafe(text)
+                FetchedBookText(cleaned.text, "PDF", cleaned.usedRawFallback)
             }
             chosen.endsWith(".html", true) || chosen.endsWith(".htm", true) -> {
                 val raw = httpGetText(downloadUrl, timeoutMs = 22_000)
                     ?: error("Could not download HTML from Archive.org.")
-                GranthaDocumentParser.parseHtmlToCleanText(raw) to "HTML"
+                val cleaned = GranthaDocumentParser.parseHtmlToCleanTextSafe(raw)
+                FetchedBookText(cleaned.text, "HTML", cleaned.usedRawFallback)
             }
             else -> {
                 val raw = httpGetText(downloadUrl, timeoutMs = 22_000)
                     ?: error("Could not download text from Archive.org.")
-                GranthaDocumentParser.parsePlainText(raw) to "TXT"
+                val cleaned = GranthaDocumentParser.parsePlainTextSafe(raw)
+                FetchedBookText(cleaned.text, "TXT", cleaned.usedRawFallback)
             }
         }
     }

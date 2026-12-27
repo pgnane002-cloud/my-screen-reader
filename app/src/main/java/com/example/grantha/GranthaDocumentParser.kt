@@ -35,37 +35,155 @@ object GranthaDocumentParser {
         val warning: String = ""
     )
 
-    fun parseHtmlToCleanText(rawHtml: String): String {
+    data class CleanTextResult(
+        val text: String,
+        val usedRawFallback: Boolean = false
+    )
+
+    private val dotAll = setOf(RegexOption.DOT_MATCHES_ALL)
+    private val ignoreCaseDotAll = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    private val ignoreCase = setOf(RegexOption.IGNORE_CASE)
+
+    /**
+     * Compiles a regex safely so an unexpected ICU/JVM pattern error can never crash preview or download.
+     */
+    fun safeRegex(pattern: String, options: Set<RegexOption> = emptySet()): Regex? {
+        return try {
+            Regex(pattern, options)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun String.safeReplace(regex: Regex?, replacement: String): String {
+        if (regex == null) return this
+        return try {
+            regex.replace(this, replacement)
+        } catch (_: Throwable) {
+            this
+        }
+    }
+
+    private fun String.safeReplaceLambda(regex: Regex?, transform: (MatchResult) -> CharSequence): String {
+        if (regex == null) return this
+        return try {
+            regex.replace(this, transform)
+        } catch (_: Throwable) {
+            this
+        }
+    }
+
+    // Precompiled Android-ICU-safe regexes (every {, }, [, ], (, ) properly escaped)
+    private val htmlNoiseBlockRegex = safeRegex(
+        "<(script|style|noscript|iframe|svg|nav|footer|header|form|button)[^>]*>.*?</\\1>",
+        ignoreCaseDotAll
+    )
+    private val htmlNoiseDivRegex = safeRegex(
+        "<div[^>]*class=\"[^\"]*(mw-editsection|toc|navbox|metadata|catlinks|printfooter|noprint|infobox|sidebar|reflist|references|advertisement|ad-)[^\"]*\"[^>]*>.*?</div>",
+        ignoreCaseDotAll
+    )
+    private val htmlNoiseSpanRegex = safeRegex(
+        "<span[^>]*class=\"[^\"]*(mw-editsection|reference|sup)[^\"]*\"[^>]*>.*?</span>",
+        ignoreCaseDotAll
+    )
+    private val htmlNoiseTableRegex = safeRegex(
+        "<table[^>]*class=\"[^\"]*(navbox|metadata|infobox|toc|ambox)[^\"]*\"[^>]*>.*?</table>",
+        ignoreCaseDotAll
+    )
+    private val htmlBrRegex = safeRegex("<br\\s*/?>", ignoreCase)
+    private val htmlBlockEndRegex = safeRegex("</(p|div|li|tr|h1|h2|h3|h4|h5|h6|blockquote|pre|dd|dt)>", ignoreCase)
+    private val htmlHeadingStartRegex = safeRegex("<h[1-6][^>]*>", ignoreCase)
+    private val htmlTagRegex = safeRegex("<[^>]+>")
+
+    private val wikiTemplateRegex = safeRegex("\\{\\{[^{}]*\\}\\}", dotAll)
+    private val wikiCategoryRegex = safeRegex("\\[\\[Category:[^\\]]*\\]\\]", ignoreCase)
+    private val wikiPipedLinkRegex = safeRegex("\\[\\[[^\\]|]*\\|([^\\]]*)\\]\\]")
+    private val wikiLinkRegex = safeRegex("\\[\\[([^\\]]*)\\]\\]")
+    private val wikiHeadingRegex = safeRegex("={2,}\\s*([^=]+?)\\s*={2,}")
+    private val wikiEditTagRegex = safeRegex("\\[edit\\]", ignoreCase)
+
+    private val pdfNoiseCharRegex = safeRegex("[^\\p{L}\\p{N}\\p{M}\\p{P}\\s]")
+    private val multiSpaceRegex = safeRegex("\\s{2,}")
+    private val pdfParenRegex = safeRegex("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)")
+    private val dandaSplitRegex = safeRegex("[।|]+")
+    private val whitespaceSplitRegex = safeRegex("\\s+")
+    private val numberedShlokaRegex = safeRegex("^([0-9०-९౦-౯]{1,4})[.)\\s]+\\S")
+    private val shlokaEndNumberRegex = safeRegex("॥\\s*[0-9०-९౦-౯]+\\s*॥")
+    private val hexEntityRegex = safeRegex("&#x([0-9a-fA-F]+);")
+    private val decEntityRegex = safeRegex("&#([0-9]+);")
+    private val twoOrMoreSpacesRegex = safeRegex(" {2,}")
+
+    fun parseHtmlToCleanTextSafe(rawHtml: String): CleanTextResult {
+        return try {
+            CleanTextResult(text = parseHtmlToCleanTextInternal(rawHtml), usedRawFallback = false)
+        } catch (_: Throwable) {
+            CleanTextResult(text = rawHtml.take(250_000).trim(), usedRawFallback = true)
+        }
+    }
+
+    fun parsePlainTextSafe(rawText: String): CleanTextResult {
+        return try {
+            CleanTextResult(text = parsePlainTextInternal(rawText), usedRawFallback = false)
+        } catch (_: Throwable) {
+            CleanTextResult(text = rawText.take(250_000).trim(), usedRawFallback = true)
+        }
+    }
+
+    fun parseHtmlToCleanText(rawHtml: String): String = parseHtmlToCleanTextSafe(rawHtml).text
+
+    fun parsePlainText(rawText: String): String = parsePlainTextSafe(rawText).text
+
+    private fun parseHtmlToCleanTextInternal(rawHtml: String): String {
         var text = rawHtml
-            // Remove non-content blocks, navigation, edit links, ads, TOC
-            .replace(Regex("(?is)<(script|style|noscript|iframe|svg|nav|footer|header|form|button)[^>]*>.*?</\\1>"), "\n")
-            .replace(Regex("(?is)<div[^>]*class=\"[^\"]*(mw-editsection|toc|navbox|metadata|catlinks|printfooter|noprint|infobox|sidebar|reflist|references|advertisement|ad-)[^\"]*\"[^>]*>.*?</div>"), "\n")
-            .replace(Regex("(?is)<span[^>]*class=\"[^\"]*(mw-editsection|reference|sup)[^\"]*\"[^>]*>.*?</span>"), "")
-            .replace(Regex("(?is)<table[^>]*class=\"[^\"]*(navbox|metadata|infobox|toc|ambox)[^\"]*\"[^>]*>.*?</table>"), "\n")
-            // Preserve structural line breaks
-            .replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("(?i)</(p|div|li|tr|h1|h2|h3|h4|h5|h6|blockquote|pre|dd|dt)>"), "\n")
-            .replace(Regex("(?i)<h[1-6][^>]*>"), "\n## ")
-            // Strip remaining HTML tags
-            .replace(Regex("<[^>]+>"), " ")
+            .safeReplace(htmlNoiseBlockRegex, "\n")
+            .safeReplace(htmlNoiseDivRegex, "\n")
+            .safeReplace(htmlNoiseSpanRegex, "")
+            .safeReplace(htmlNoiseTableRegex, "\n")
+            .safeReplace(htmlBrRegex, "\n")
+            .safeReplace(htmlBlockEndRegex, "\n")
+            .safeReplace(htmlHeadingStartRegex, "\n## ")
+            .safeReplace(htmlTagRegex, " ")
 
         text = decodeHtmlEntities(text)
         return normalizeWhitespace(text)
     }
 
-    fun parsePlainText(rawText: String): String {
-        var cleaned = rawText
-            // Strip common MediaWiki template/link leftovers if raw wikitext ever arrives
-            .replace(Regex("(?s)\\{\\{.*?}}"), "")
-            .replace(Regex("\\[\\[Category:[^]]*]]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\[\\[[^]|]*\\|([^]]*)]]"), "$1")
-            .replace(Regex("\\[\\[([^]]*)]]"), "$1")
-            .replace(Regex("={2,}\\s*([^=]+?)\\s*={2,}"), "\n## $1\n")
-            .replace(Regex("\\[edit]", RegexOption.IGNORE_CASE), "")
+    private fun parsePlainTextInternal(rawText: String): String {
+        var cleaned = stripDoubleBraceTemplates(rawText)
+            .safeReplace(wikiTemplateRegex, "")
+            .safeReplace(wikiCategoryRegex, "")
+            .safeReplace(wikiPipedLinkRegex, "$1")
+            .safeReplace(wikiLinkRegex, "$1")
+            .safeReplace(wikiHeadingRegex, "\n## $1\n")
+            .safeReplace(wikiEditTagRegex, "")
             .replace("\r\n", "\n")
             .replace("\r", "\n")
         cleaned = decodeHtmlEntities(cleaned)
         return normalizeWhitespace(cleaned)
+    }
+
+    /**
+     * Removes nested {{ ... }} wiki templates in linear O(n) time without relying on regex backtracking.
+     */
+    private fun stripDoubleBraceTemplates(input: String): String {
+        if (!input.contains("{{")) return input
+        val out = StringBuilder(input.length)
+        var i = 0
+        var depth = 0
+        while (i < input.length) {
+            if (i + 1 < input.length && input[i] == '{' && input[i + 1] == '{') {
+                depth++
+                i += 2
+            } else if (depth > 0 && i + 1 < input.length && input[i] == '}' && input[i + 1] == '}') {
+                depth--
+                i += 2
+            } else {
+                if (depth == 0) out.append(input[i])
+                i++
+            }
+        }
+        // If input had an unclosed {{ (e.g. accidental OCR text in Archive.org), return original text safely
+        return if (depth > 0) input else out.toString()
     }
 
     fun parseIntoGrantha(
@@ -98,9 +216,28 @@ object GranthaDocumentParser {
         val currentVerseLines = mutableListOf<String>()
         val currentMeaningLines = mutableListOf<String>()
         var readingMeaning = false
+        var attachingToLastShloka = false
         var anyMeaningFound = false
 
+        fun flushMeaningToLastShloka() {
+            val meaningBody = currentMeaningLines.joinToString("\n").trim()
+            if (meaningBody.isNotBlank() && shlokas.isNotEmpty()) {
+                anyMeaningFound = true
+                val lastIdx = shlokas.lastIndex
+                val prev = shlokas[lastIdx]
+                val merged = if (prev.meaning.isBlank()) meaningBody else "${prev.meaning}\n$meaningBody"
+                shlokas[lastIdx] = prev.copy(meaning = merged)
+            }
+            currentMeaningLines.clear()
+            readingMeaning = false
+            attachingToLastShloka = false
+        }
+
         fun flushShloka() {
+            if (attachingToLastShloka) {
+                flushMeaningToLastShloka()
+                return
+            }
             val verseBody = currentVerseLines.joinToString("\n").trim()
             if (verseBody.isBlank()) {
                 currentVerseLines.clear()
@@ -128,6 +265,7 @@ object GranthaDocumentParser {
             currentVerseLines.clear()
             currentMeaningLines.clear()
             readingMeaning = false
+            attachingToLastShloka = false
         }
 
         fun startChapter(newTitle: String) {
@@ -155,7 +293,11 @@ object GranthaDocumentParser {
             }
 
             if (isMeaningMarkerLine(line)) {
+                if (readingMeaning && attachingToLastShloka) {
+                    flushMeaningToLastShloka()
+                }
                 readingMeaning = true
+                attachingToLastShloka = currentVerseLines.isEmpty() && shlokas.isNotEmpty()
                 val cleanedMeaning = stripMeaningPrefix(line)
                 if (cleanedMeaning.isNotBlank()) {
                     currentMeaningLines.add(cleanedMeaning)
@@ -172,7 +314,7 @@ object GranthaDocumentParser {
 
             if (readingMeaning) {
                 // If a brand new numbered shloka appears, start a new shloka
-                if (startsNewNumberedShloka(line) && currentVerseLines.isNotEmpty()) {
+                if (startsNewNumberedShloka(line) && (currentVerseLines.isNotEmpty() || attachingToLastShloka)) {
                     flushShloka()
                     currentVerseLines.add(line)
                     if (endsShloka(line)) flushShloka()
@@ -403,8 +545,8 @@ object GranthaDocumentParser {
         }
 
         val result = out.toString()
-            .replace(Regex("[^\\p{L}\\p{N}\\p{M}\\p{P}\\s]"), " ")
-            .replace(Regex("\\s{2,}"), " ")
+            .safeReplace(pdfNoiseCharRegex, " ")
+            .safeReplace(multiSpaceRegex, " ")
             .trim()
         // Reject tiny/garbage output characteristic of image-only or custom-CID PDFs
         val readableLetters = result.count { it.isLetter() }
@@ -412,7 +554,7 @@ object GranthaDocumentParser {
     }
 
     private fun extractTextOperators(stream: String, out: StringBuilder) {
-        val parenRegex = Regex("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)")
+        val regex = pdfParenRegex ?: return
         var idx = 0
         while (idx < stream.length) {
             val bt = stream.indexOf("BT", idx)
@@ -420,7 +562,8 @@ object GranthaDocumentParser {
             val et = stream.indexOf("ET", bt + 2)
             if (et < 0) break
             val block = stream.substring(bt + 2, et)
-            parenRegex.findAll(block).forEach { m ->
+            runCatching {
+                regex.findAll(block).forEach { m ->
                 val raw = m.groupValues[1]
                     .replace("\\n", "\n")
                     .replace("\\r", "\n")
@@ -431,6 +574,7 @@ object GranthaDocumentParser {
                 if (raw.isNotBlank()) {
                     out.append(raw)
                 }
+            }
             }
             out.append('\n')
             idx = et + 2
@@ -477,8 +621,9 @@ object GranthaDocumentParser {
     private fun extractPadas(verse: String): List<String> {
         val byLines = verse.lines()
             .flatMap { line ->
-                if (line.contains('।') || line.contains('|')) {
-                    line.split(Regex("[।|]+"))
+                val dandaRx = dandaSplitRegex
+                if ((line.contains('।') || line.contains('|')) && dandaRx != null) {
+                    runCatching { line.split(dandaRx) }.getOrDefault(listOf(line))
                 } else {
                     listOf(line)
                 }
@@ -487,7 +632,9 @@ object GranthaDocumentParser {
             .filter { it.isNotBlank() && !it.all { c -> c.isDigit() || c.code in 0x0966..0x096F || c.code in 0x0C66..0x0C6F } }
         if (byLines.size >= 2) return byLines
         // Fallback: split single long verse line cleanly in two halves by word boundary for slow study
-        val words = verse.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val words = whitespaceSplitRegex?.let { runCatching { verse.split(it) }.getOrNull() }
+            ?.filter { it.isNotBlank() }
+            ?: verse.split(' ').filter { it.isNotBlank() }
         return if (words.size >= 4) {
             words.chunked((words.size + 1) / 2).map { it.joinToString(" ") }
         } else {
@@ -530,13 +677,13 @@ object GranthaDocumentParser {
     }
 
     private fun startsNewNumberedShloka(line: String): Boolean {
-        return Regex("^([0-9०-९౦-౯]{1,4})[.)\\s]+\\S").containsMatchIn(line)
+        val rx = numberedShlokaRegex ?: return false
+        return runCatching { rx.containsMatchIn(line) }.getOrDefault(false)
     }
 
     private fun endsShloka(line: String): Boolean {
-        return line.contains("॥") ||
-            line.contains("||") ||
-            Regex("॥\\s*[0-9०-९౦-౯]+\\s*॥").containsMatchIn(line)
+        val endMatch = shlokaEndNumberRegex?.let { runCatching { it.containsMatchIn(line) }.getOrDefault(false) } ?: false
+        return line.contains("॥") || line.contains("||") || endMatch
     }
 
     private fun isBoilerplateNoiseLine(line: String): Boolean {
@@ -565,12 +712,12 @@ object GranthaDocumentParser {
             .replace("&apos;", "'")
             .replace("&mdash;", "—")
             .replace("&ndash;", "–")
-        s = Regex("&#x([0-9a-fA-F]+);").replace(s) { m ->
-            val cp = m.groupValues[1].toIntOrNull(16) ?: return@replace m.value
+        s = s.safeReplaceLambda(hexEntityRegex) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16) ?: return@safeReplaceLambda m.value
             if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else ""
         }
-        s = Regex("&#([0-9]+);").replace(s) { m ->
-            val cp = m.groupValues[1].toIntOrNull(10) ?: return@replace m.value
+        s = s.safeReplaceLambda(decEntityRegex) { m ->
+            val cp = m.groupValues[1].toIntOrNull(10) ?: return@safeReplaceLambda m.value
             if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else ""
         }
         return s
@@ -581,7 +728,7 @@ object GranthaDocumentParser {
             .replace("||", "॥")
             .replace("\t", " ")
             .lines()
-            .map { it.replace(Regex(" {2,}"), " ").trim() }
+            .map { it.safeReplace(twoOrMoreSpacesRegex, " ").trim() }
             .filter { it.isNotBlank() }
             .joinToString("\n")
     }
