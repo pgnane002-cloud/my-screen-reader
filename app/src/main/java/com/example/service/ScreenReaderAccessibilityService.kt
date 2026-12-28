@@ -109,6 +109,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     @Volatile
     private var practiceBypassActive: Boolean = false
 
+    @Volatile
+    private var directGestureDispatchInProgress: Boolean = false
+
     private var directTouchOverlayManager: DirectTouchOverlayManager? = null
     private var lastDirectFingerKey: String = ""
     private var lastDirectFingerSpokenAtMs: Long = 0L
@@ -199,7 +202,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun applyExploreByTouchFlag(enabled: Boolean) {
-        if (practiceBypassActive) return
+        if (practiceBypassActive || directGestureDispatchInProgress || _directModeEnabled.value) return
         try {
             val info = serviceInfo ?: return
             var newFlags = if (enabled) {
@@ -217,6 +220,40 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             }
         } catch (t: Throwable) {
             SafeErrorHandler.reportError(this, "touch settings", t, speak = false)
+        }
+    }
+
+    private fun setTouchInterceptionBypassed(bypass: Boolean): Boolean {
+        return try {
+            val info = serviceInfo ?: return false
+            val newFlags = if (bypass) {
+                var cleared = info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    cleared = cleared and AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES.inv()
+                }
+                cleared
+            } else {
+                val restoreExplore = app?.container?.currentSpeechSettings?.value?.exploreByTouchEnabled ?: true
+                var restored = if (restoreExplore) {
+                    info.flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+                } else {
+                    info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    restored = restored or AccessibilityServiceInfo.FLAG_REQUEST_MULTI_FINGER_GESTURES
+                }
+                restored
+            }
+            if (newFlags != info.flags) {
+                info.flags = newFlags
+                serviceInfo = info
+                true
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "touch bypass", t, speak = false)
+            false
         }
     }
 
@@ -256,6 +293,12 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             _directModeEnabled.value = enabled
             lastDirectFingerKey = ""
             lastDirectChangeText = ""
+            // Step aside touch exploration while Direct Mode is active so every tap/swipe/drag is truly direct
+            if (enabled) {
+                setTouchInterceptionBypassed(true)
+            } else if (!practiceBypassActive && !directGestureDispatchInProgress) {
+                setTouchInterceptionBypassed(false)
+            }
             directTouchOverlayManager?.updateState(
                 directModeOn = enabled,
                 newSettings = currentDirectTouchSettings,
@@ -300,41 +343,122 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchDirectGestureSpec(spec: DirectGestureSpec, onDone: () -> Unit) {
-        try {
-            if (spec.points.isEmpty()) {
-                onDone()
-                return
-            }
-            val path = Path().apply {
-                val first = spec.points.first()
-                moveTo(first.x.coerceAtLeast(1f), first.y.coerceAtLeast(1f))
-                for (i in 1 until spec.points.size) {
-                    val pt = spec.points[i]
-                    lineTo(pt.x.coerceAtLeast(1f), pt.y.coerceAtLeast(1f))
+        if (spec.points.isEmpty()) {
+            onDone()
+            return
+        }
+        serviceScope.launch {
+            directGestureDispatchInProgress = true
+            val steppedAside = setTouchInterceptionBypassed(true)
+            val finishOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+            val restoreAndFinish: () -> Unit = {
+                if (finishOnce.compareAndSet(false, true)) {
+                    directGestureDispatchInProgress = false
+                    if (!_directModeEnabled.value && !practiceBypassActive) {
+                        setTouchInterceptionBypassed(false)
+                    }
+                    onDone()
                 }
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, spec.durationMs.coerceIn(40L, 4000L))
-            val desc = GestureDescription.Builder().addStroke(stroke).build()
-            val accepted = dispatchGesture(desc, object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onDone()
-                    if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
-                        serviceScope.launch {
-                            delay(240L)
-                            refreshScreenOverviewStops()
+            try {
+                // Allow InputDispatcher a brief instant to release touch exploration so the gesture feels native
+                if (steppedAside) {
+                    delay(35L)
+                }
+
+                // Safety guard in case system never calls GestureResultCallback
+                val safetyJob = serviceScope.launch {
+                    delay((spec.durationMs + 1100L).coerceIn(1200L, 6500L))
+                    restoreAndFinish()
+                }
+
+                val callback = object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        safetyJob.cancel()
+                        restoreAndFinish()
+                        if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
+                            serviceScope.launch {
+                                delay(240L)
+                                refreshScreenOverviewStops()
+                            }
                         }
                     }
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        safetyJob.cancel()
+                        restoreAndFinish()
+                    }
                 }
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onDone()
+
+                if (spec.isDrag && spec.holdBeforeDragMs >= 220L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // Two-phase real icon drag: Phase 1 holds still so the launcher picks up the icon,
+                    // Phase 2 continues the exact same finger stroke along the recorded drag path.
+                    val startPt = spec.points.first()
+                    val holdPath = Path().apply {
+                        moveTo(startPt.x.coerceAtLeast(1f), startPt.y.coerceAtLeast(1f))
+                    }
+                    val holdStroke = GestureDescription.StrokeDescription(
+                        holdPath,
+                        0L,
+                        spec.holdBeforeDragMs.coerceIn(250L, 1950L),
+                        true
+                    )
+                    val holdDesc = GestureDescription.Builder().addStroke(holdStroke).build()
+                    val dragPath = Path().apply {
+                        moveTo(startPt.x.coerceAtLeast(1f), startPt.y.coerceAtLeast(1f))
+                        for (i in 1 until spec.points.size) {
+                            val pt = spec.points[i]
+                            lineTo(pt.x.coerceAtLeast(1f), pt.y.coerceAtLeast(1f))
+                        }
+                    }
+                    val acceptedHold = dispatchGesture(holdDesc, object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            val dragStroke = holdStroke.continueStroke(
+                                dragPath,
+                                0L,
+                                spec.dragDurationMs.coerceIn(120L, 3500L),
+                                false
+                            )
+                            val dragDesc = GestureDescription.Builder().addStroke(dragStroke).build()
+                            val acceptedDrag = dispatchGesture(dragDesc, callback, null)
+                            if (!acceptedDrag) {
+                                safetyJob.cancel()
+                                restoreAndFinish()
+                            }
+                        }
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            safetyJob.cancel()
+                            restoreAndFinish()
+                        }
+                    }, null)
+                    if (!acceptedHold) {
+                        safetyJob.cancel()
+                        restoreAndFinish()
+                    }
+                } else {
+                    val path = Path().apply {
+                        val first = spec.points.first()
+                        moveTo(first.x.coerceAtLeast(1f), first.y.coerceAtLeast(1f))
+                        for (i in 1 until spec.points.size) {
+                            val pt = spec.points[i]
+                            lineTo(pt.x.coerceAtLeast(1f), pt.y.coerceAtLeast(1f))
+                        }
+                    }
+                    val stroke = GestureDescription.StrokeDescription(
+                        path,
+                        0L,
+                        spec.durationMs.coerceIn(40L, 4000L)
+                    )
+                    val desc = GestureDescription.Builder().addStroke(stroke).build()
+                    val accepted = dispatchGesture(desc, callback, null)
+                    if (!accepted) {
+                        safetyJob.cancel()
+                        restoreAndFinish()
+                    }
                 }
-            }, null)
-            if (!accepted) {
-                onDone()
+            } catch (t: Throwable) {
+                restoreAndFinish()
+                SafeErrorHandler.reportError(this@ScreenReaderAccessibilityService, "direct gesture", t, speak = false)
             }
-        } catch (t: Throwable) {
-            onDone()
-            SafeErrorHandler.reportError(this, "direct gesture", t, speak = false)
         }
     }
 
@@ -660,6 +784,16 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     private fun extractMotionSample(gestureEvent: AccessibilityGestureEvent): ScrollMotionSample? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        // For compound back-and-forth gestures (up-down, down-up, left-right, right-left),
+        // total start-to-end duration includes both legs and would make the direct swipe feel sluggish.
+        val id = gestureEvent.gestureId
+        if (id == GESTURE_SWIPE_UP_AND_DOWN ||
+            id == GESTURE_SWIPE_DOWN_AND_UP ||
+            id == GESTURE_SWIPE_LEFT_AND_RIGHT ||
+            id == GESTURE_SWIPE_RIGHT_AND_LEFT
+        ) {
+            return null
+        }
         return runCatching {
             val events = gestureEvent.motionEvents
             if (events.size < 2) return null

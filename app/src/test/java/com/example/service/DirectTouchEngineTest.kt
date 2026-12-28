@@ -98,6 +98,8 @@ class DirectTouchEngineTest {
         )
         assertTrue(dragSpec.isDrag)
         assertEquals(DirectSwipeDirection.RIGHT, dragSpec.direction)
+        assertEquals(900L, dragSpec.holdBeforeDragMs)
+        assertEquals(250L, dragSpec.dragDurationMs)
         assertEquals(1150L, dragSpec.durationMs)
     }
 
@@ -105,9 +107,15 @@ class DirectTouchEngineTest {
     fun directionalSwipes_matchRealHumanDirections() {
         val up = DirectTouchPathPlanner.buildDirectionalSwipe(1080f, 2400f, DirectSwipeDirection.UP)
         assertTrue(up.points.last().y < up.points.first().y)
+        // Starts above bottom gesture bar so launcher opens app list instead of Home
+        assertTrue(up.points.first().y in 1900f..2150f)
+        assertTrue(up.points.last().y <= 500f)
 
         val down = DirectTouchPathPlanner.buildDirectionalSwipe(1080f, 2400f, DirectSwipeDirection.DOWN)
         assertTrue(down.points.last().y > down.points.first().y)
+        // Starts near top edge so notification shade / quick settings pulls down
+        assertTrue(down.points.first().y <= 150f)
+        assertTrue(down.points.last().y >= 1700f)
 
         val left = DirectTouchPathPlanner.buildDirectionalSwipe(1080f, 2400f, DirectSwipeDirection.LEFT)
         assertTrue(left.points.last().x < left.points.first().x)
@@ -130,6 +138,14 @@ class DirectTouchEngineTest {
     @Test
     fun defaultBindings_haveDirectPageSwipesAndSeparateAccessibilitySwipes() {
         val defaults = DefaultBindings.gestures()
+        assertEquals(
+            BuiltInAction.DIRECT_SWIPE_DOWN.id,
+            defaults[GestureType.SWIPE_UP_DOWN.id]?.actionId
+        )
+        assertEquals(
+            BuiltInAction.DIRECT_SWIPE_UP.id,
+            defaults[GestureType.SWIPE_DOWN_UP.id]?.actionId
+        )
         assertEquals(
             BuiltInAction.DIRECT_SWIPE_RIGHT.id,
             defaults[GestureType.SWIPE_LEFT_RIGHT.id]?.actionId

@@ -139,59 +139,21 @@ class CameraTactileAnalyzer(
         items: List<DetectedObjectItem>,
         yMetrics: LuminanceMetrics?
     ): ObstacleGuidance {
-        var leftMax = 0f
-        var centerMax = 0f
-        var rightMax = 0f
-        var leftLabel = ""
-        var centerLabel = ""
-        var rightLabel = ""
-
-        items.forEach { item ->
-            val cx = item.normalizedBox.centerX()
-            if (cx < 0.38f && item.estimatedProximity > leftMax) {
-                leftMax = item.estimatedProximity
-                leftLabel = item.label
-            }
-            if (cx in 0.30f..0.70f && item.estimatedProximity > centerMax) {
-                centerMax = item.estimatedProximity
-                centerLabel = item.label
-            }
-            if (cx > 0.62f && item.estimatedProximity > rightMax) {
-                rightMax = item.estimatedProximity
-                rightLabel = item.label
-            }
-        }
-
-        // Low-texture uniform wall detection fallback (smooth bright/dark blob very close)
-        if (yMetrics != null && items.isEmpty()) {
-            if (yMetrics.centerFlatness > 0.90f && yMetrics.centerEdgeDensity < 0.08f) {
-                centerMax = maxOf(centerMax, 0.58f)
-                centerLabel = "Wall or flat surface"
-            }
-        }
-
-        val status = when {
-            centerMax >= 0.48f -> "Obstacle ahead: ${centerLabel.ifBlank { "Object" }}"
-            leftMax >= 0.35f && rightMax >= 0.35f -> "Objects on both sides"
-            leftMax >= 0.30f -> "Obstacle on left: ${leftLabel.ifBlank { "Object" }}"
-            rightMax >= 0.30f -> "Obstacle on right: ${rightLabel.ifBlank { "Object" }}"
-            else -> "Path appears clear"
-        }
-
-        return ObstacleGuidance(
-            leftProximity = leftMax,
-            centerProximity = centerMax,
-            rightProximity = rightMax,
-            leftLabel = leftLabel,
-            centerLabel = centerLabel,
-            rightLabel = rightLabel,
-            statusMessage = status
+        return ObstacleAnalysisEngine.buildGuidance(
+            items = items,
+            leftLum = yMetrics?.let { ZoneLuminance(it.leftMean, it.leftFlatness, it.leftEdgeDensity) },
+            centerLum = yMetrics?.let { ZoneLuminance(it.centerMean, it.centerFlatness, it.centerEdgeDensity) },
+            rightLum = yMetrics?.let { ZoneLuminance(it.rightMean, it.rightFlatness, it.rightEdgeDensity) }
         )
     }
 
     private data class LuminanceMetrics(
         val leftMean: Float,
+        val leftFlatness: Float,
+        val leftEdgeDensity: Float,
         val rightMean: Float,
+        val rightFlatness: Float,
+        val rightEdgeDensity: Float,
         val topMean: Float,
         val bottomMean: Float,
         val centerMean: Float,
@@ -244,7 +206,11 @@ class CameraTactileAnalyzer(
 
         return LuminanceMetrics(
             leftMean = left.first,
+            leftFlatness = left.second,
+            leftEdgeDensity = left.third,
             rightMean = right.first,
+            rightFlatness = right.second,
+            rightEdgeDensity = right.third,
             topMean = top.first,
             bottomMean = bottom.first,
             centerMean = center.first,

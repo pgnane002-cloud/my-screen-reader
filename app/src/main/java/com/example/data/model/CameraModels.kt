@@ -26,7 +26,15 @@ data class ObstacleGuidance(
     val leftLabel: String = "",
     val centerLabel: String = "",
     val rightLabel: String = "",
-    val statusMessage: String = "Path appears clear"
+    val leftEdgeDensity: Float = 0f,
+    val centerEdgeDensity: Float = 0f,
+    val rightEdgeDensity: Float = 0f,
+    val isWallAhead: Boolean = false,
+    val isEmptySpaceAhead: Boolean = true,
+    val directionLabel: String = "ahead",
+    val distanceLabel: String = "clear",
+    val estimatedMeters: Float = 4.0f,
+    val statusMessage: String = "Empty space ahead"
 )
 
 data class PageGuidance(

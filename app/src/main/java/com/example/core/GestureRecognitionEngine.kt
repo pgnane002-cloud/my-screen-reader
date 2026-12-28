@@ -525,7 +525,7 @@ class GestureRecognitionEngine {
         }
 
         // Back-and-forth swipes
-        if (chordLen < maxFromStart * 0.58f && maxFromStart >= minSwipePx && farIdx > 0) {
+        if (chordLen < maxFromStart * 0.68f && maxFromStart >= minSwipePx && farIdx > 0) {
             val mid = points[farIdx]
             val dir1 = cardinalSwipe(mid.x - start.x, mid.y - start.y)
             val dir2 = cardinalSwipe(end.x - mid.x, end.y - mid.y)

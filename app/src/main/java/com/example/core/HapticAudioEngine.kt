@@ -173,6 +173,23 @@ class HapticAudioEngine(context: Context) {
         }
     }
 
+    fun updateObstacleFeedback(guidance: com.example.data.model.ObstacleGuidance) {
+        val cue = com.example.camera.ObstacleAnalysisEngine.computeFeedbackCue(guidance)
+        if (!cue.shouldPlay) {
+            stopObstacleLoop()
+            return
+        }
+        if (obstacleLoopJob?.isActive == true) return
+        obstacleLoopJob = scope.launch {
+            playShortBeep(frequencyHz = cue.frequencyHz, durationMs = cue.durationMs, pan = cue.pan)
+            if (cue.vibrationPattern.isNotEmpty()) {
+                vibratePatternWithAmplitudes(cue.vibrationPattern, cue.vibrationAmplitudes)
+            }
+            delay(cue.intervalMs)
+            obstacleLoopJob = null
+        }
+    }
+
     /**
      * Plays distinct obstacle pulses:
      * Left obstacle = low tone panned left + double short pulse vibration
@@ -180,37 +197,13 @@ class HapticAudioEngine(context: Context) {
      * Faster interval when obstacle is closer.
      */
     fun updateObstacleFeedback(leftProximity: Float, rightProximity: Float, centerProximity: Float) {
-        val strongest = maxOf(leftProximity, rightProximity, centerProximity)
-        if (strongest < 0.25f) {
-            stopObstacleLoop()
-            return
-        }
-        val isLeftStronger = leftProximity >= rightProximity && leftProximity >= centerProximity * 0.9f
-        val isCenter = centerProximity > leftProximity && centerProximity > rightProximity
-        val intervalMs = (900L - (strongest * 650L)).toLong().coerceIn(180L, 900L)
-
-        if (obstacleLoopJob?.isActive == true) {
-            // Let running job pick up updated cue on next cycle by restarting only when idle
-            return
-        }
-        obstacleLoopJob = scope.launch {
-            when {
-                isCenter -> {
-                    playShortBeep(frequencyHz = 440f, durationMs = 110, pan = 0f)
-                    vibratePattern(longArrayOf(0, 90, 50, 90))
-                }
-                isLeftStronger -> {
-                    playShortBeep(frequencyHz = 240f, durationMs = 100, pan = -1f)
-                    vibratePattern(longArrayOf(0, 45, 45, 45))
-                }
-                else -> {
-                    playShortBeep(frequencyHz = 760f, durationMs = 100, pan = 1f)
-                    vibrateOneShot(110, 200)
-                }
-            }
-            delay(intervalMs)
-            obstacleLoopJob = null
-        }
+        updateObstacleFeedback(
+            com.example.data.model.ObstacleGuidance(
+                leftProximity = leftProximity,
+                rightProximity = rightProximity,
+                centerProximity = centerProximity
+            )
+        )
     }
 
     fun stopObstacleLoop() {
@@ -233,6 +226,11 @@ class HapticAudioEngine(context: Context) {
     fun vibrateObjectTouch(proximity: Float) {
         val amp = (80 + (proximity * 165)).toInt().coerceIn(60, 255)
         vibrateOneShot(60L, amp)
+    }
+
+    fun vibrateObjectEdgeCrossing(pan: Float) {
+        playShortBeep(frequencyHz = 680f, durationMs = 36, pan = pan)
+        vibratePatternWithAmplitudes(longArrayOf(0, 28, 22, 28), intArrayOf(0, 210, 0, 140))
     }
 
     fun vibrateGestureConfirmed() {
@@ -305,6 +303,22 @@ class HapticAudioEngine(context: Context) {
         if (!v.hasVibrator()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(pattern, -1)
+        }
+    }
+
+    private fun vibratePatternWithAmplitudes(pattern: LongArray, amplitudes: IntArray) {
+        if (!hapticsEnabled) return
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (v.hasAmplitudeControl() && amplitudes.size == pattern.size) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, amplitudes, -1))
+            } else {
+                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            }
         } else {
             @Suppress("DEPRECATION")
             v.vibrate(pattern, -1)

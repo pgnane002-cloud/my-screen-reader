@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,14 +71,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.camera.CameraTactileAnalyzer
+import com.example.camera.ObstacleAnalysisEngine
 import com.example.data.model.CameraExploreMode
 import com.example.data.model.CapturedBookPage
 import com.example.data.model.DetectedObjectItem
 import com.example.data.model.ObstacleGuidance
 import com.example.data.model.PageGuidance
 import com.example.ui.MainViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @Composable
 fun CameraTactileScreen(
@@ -155,18 +160,14 @@ fun CameraTactileScreen(
         viewModel.speak(intro)
     }
 
-    // Trigger stereo obstacle beeps & vibration when in Obstacle Mode
+    // Trigger stereo obstacle beeps & vibration (distance, direction, wall, edge, empty space)
     LaunchedEffect(activeMode, obstacleGuidance) {
         if (activeMode == CameraExploreMode.OBSTACLE_GUIDE && hasCameraPermission) {
-            viewModel.hapticAudioEngine.updateObstacleFeedback(
-                leftProximity = obstacleGuidance.leftProximity,
-                rightProximity = obstacleGuidance.rightProximity,
-                centerProximity = obstacleGuidance.centerProximity
-            )
+            viewModel.hapticAudioEngine.updateObstacleFeedback(obstacleGuidance)
             val now = System.currentTimeMillis()
             if (obstacleGuidance.statusMessage != lastSpokenGuide &&
-                !obstacleGuidance.statusMessage.contains("clear") &&
-                now - lastGuideSpokenAtMs > 2800L
+                !obstacleGuidance.statusMessage.startsWith("Empty space") &&
+                now - lastGuideSpokenAtMs > 2600L
             ) {
                 lastSpokenGuide = obstacleGuidance.statusMessage
                 lastGuideSpokenAtMs = now
@@ -187,8 +188,23 @@ fun CameraTactileScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    // Bypass Explore-by-Touch & double-tap-to-activate so one finger stays raw one finger
+    DisposableEffect(lifecycleOwner) {
+        viewModel.enterPracticeMode("camera_tactile")
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.enterPracticeMode("camera_tactile")
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.exitPracticeMode("camera_tactile")
+                    viewModel.hapticAudioEngine.stopAll()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.exitPracticeMode("camera_tactile")
             viewModel.hapticAudioEngine.stopAll()
             analyzer.close()
             analyzerExecutor.shutdown()
@@ -302,41 +318,70 @@ fun CameraTactileScreen(
         val teal = MaterialTheme.colorScheme.secondary
         val coral = MaterialTheme.colorScheme.tertiary
 
+        val latestDetectedObjects by rememberUpdatedState(detectedObjects)
+        val latestCapturedPage by rememberUpdatedState(capturedPage)
+        val latestPageGuidance by rememberUpdatedState(pageGuidance)
+        val latestObstacleGuidance by rememberUpdatedState(obstacleGuidance)
+        val latestOverlaySize by rememberUpdatedState(overlaySize)
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { overlaySize = it }
-                .pointerInput(activeMode, detectedObjects, capturedPage, pageGuidance) {
+                .pointerInput(activeMode) {
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitPointerEvent()
                             val first = down.changes.firstOrNull { it.pressed } ?: continue
+                            val activePointerId = first.id
+                            val startPos = first.position
+                            var currentPos = startPos
+                            var maxTravelPx = 0f
                             var hoveredObject: DetectedObjectItem? = null
+                            var prevObjectId: Int? = null
                             var hoveredWord = ""
+                            var lastZoneMsg = ""
 
                             while (true) {
-                                val pos = first.position
-                                fingerPoint = pos
-                                val nx = (pos.x / overlaySize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val ny = (pos.y / overlaySize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                fingerPoint = currentPos
+                                val currentSize = latestOverlaySize
+                                val nx = (currentPos.x / currentSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val ny = (currentPos.y / currentSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val pan = (nx * 2f - 1f).coerceIn(-1f, 1f)
 
                                 when (activeMode) {
                                     CameraExploreMode.TACTILE_OBJECTS -> {
-                                        val hit = detectedObjects.firstOrNull { item ->
+                                        val hit = latestDetectedObjects.firstOrNull { item ->
                                             item.normalizedBox.contains(nx, ny)
                                         }
+                                        val hitId = hit?.id
                                         if (hit != null) {
                                             hoveredObject = hit
-                                            val pan = (nx * 2f - 1f).coerceIn(-1f, 1f)
-                                            val pitch = viewModel.hapticAudioEngine.pitchForObjectLabel(hit.label)
+                                            val pitch = viewModel.hapticAudioEngine.pitchForObjectLabel(hit.label) +
+                                                (hit.estimatedProximity * 90f)
                                             viewModel.hapticAudioEngine.startOrUpdateContinuousTone(pitch, pan)
-                                            if (hit.label != lastSpokenObject) {
-                                                viewModel.hapticAudioEngine.vibrateObjectTouch(hit.estimatedProximity)
-                                                touchedStatus = "Feeling: ${hit.label}"
+                                            if (hitId != prevObjectId) {
+                                                // Crossed an object edge! Give crisp tactile + audio edge cue
+                                                viewModel.hapticAudioEngine.vibrateObjectEdgeCrossing(pan)
+                                                val side = when {
+                                                    nx < 0.34f -> "left"
+                                                    nx > 0.66f -> "right"
+                                                    else -> "center"
+                                                }
+                                                val dist = ObstacleAnalysisEngine.describeDistance(hit.estimatedProximity)
+                                                touchedStatus = "${hit.label} ($side, $dist)"
                                                 lastSpokenObject = hit.label
+                                                viewModel.speak("${hit.label}, $side, $dist")
+                                                prevObjectId = hitId
                                             }
                                         } else {
+                                            if (prevObjectId != null) {
+                                                // Leaving object edge into empty space
+                                                viewModel.hapticAudioEngine.vibrateEdge()
+                                                viewModel.speak("Empty space")
+                                            }
                                             hoveredObject = null
+                                            prevObjectId = null
                                             lastSpokenObject = ""
                                             viewModel.hapticAudioEngine.stopContinuousTone()
                                             touchedStatus = "Empty space"
@@ -344,55 +389,79 @@ fun CameraTactileScreen(
                                     }
 
                                     CameraExploreMode.BOOK_READER -> {
-                                        val page = capturedPage
+                                        val page = latestCapturedPage
+                                        val livePageGuidance = latestPageGuidance
                                         if (page != null) {
-                                            // Check word under finger
                                             val wordHit = page.words.firstOrNull { it.normalizedBox.contains(nx, ny) }
                                             if (wordHit != null && wordHit.text != hoveredWord) {
                                                 hoveredWord = wordHit.text
                                                 lastSpokenWord = wordHit.text
                                                 touchedStatus = "Word: ${wordHit.text}"
                                                 viewModel.hapticAudioEngine.vibrateWordPulse()
-                                                viewModel.hapticAudioEngine.playShortBeep(600f, 45, (nx * 2f - 1f))
+                                                viewModel.hapticAudioEngine.playShortBeep(600f, 45, pan)
                                                 viewModel.speak(wordHit.text)
                                             }
-                                        } else if (pageGuidance.detected) {
-                                            // Border tracing edge tone
+                                        } else if (livePageGuidance.detected) {
                                             val onEdge = abs(nx - 0.12f) < 0.045f ||
                                                 abs(nx - 0.88f) < 0.045f ||
                                                 abs(ny - 0.12f) < 0.045f ||
                                                 abs(ny - 0.88f) < 0.045f
                                             if (onEdge) {
-                                                viewModel.hapticAudioEngine.startOrUpdateContinuousTone(580f, nx * 2f - 1f)
+                                                viewModel.hapticAudioEngine.startOrUpdateContinuousTone(580f, pan)
                                                 viewModel.hapticAudioEngine.vibrateEdge()
                                                 touchedStatus = "Page border edge"
                                             } else {
                                                 viewModel.hapticAudioEngine.stopContinuousTone()
-                                                touchedStatus = pageGuidance.instruction
+                                                touchedStatus = livePageGuidance.instruction
                                             }
                                         }
                                     }
 
                                     CameraExploreMode.OBSTACLE_GUIDE -> {
-                                        touchedStatus = obstacleGuidance.statusMessage
+                                        val liveGuidance = latestObstacleGuidance
+                                        val zoneMsg = ObstacleAnalysisEngine.describeZoneForTouch(liveGuidance, nx)
+                                        touchedStatus = zoneMsg
+                                        if (zoneMsg != lastZoneMsg) {
+                                            lastZoneMsg = zoneMsg
+                                            val zoneProx = when {
+                                                nx < 0.34f -> liveGuidance.leftProximity
+                                                nx > 0.66f -> liveGuidance.rightProximity
+                                                else -> liveGuidance.centerProximity
+                                            }
+                                            if (zoneProx >= 0.25f) {
+                                                viewModel.hapticAudioEngine.vibrateObjectTouch(zoneProx)
+                                                viewModel.hapticAudioEngine.playShortBeep(
+                                                    frequencyHz = 280f + (zoneProx * 380f),
+                                                    durationMs = 60,
+                                                    pan = pan
+                                                )
+                                            }
+                                            viewModel.speak(zoneMsg)
+                                        }
                                     }
                                 }
 
                                 val nextEv = awaitPointerEvent()
-                                val stillPressed = nextEv.changes.firstOrNull { it.pressed }
-                                if (stillPressed == null) {
-                                    // Finger lifted: speak object name immediately if tactile mode
+                                val updated = nextEv.changes.firstOrNull { it.id == activePointerId }
+                                if (updated == null || !updated.pressed) {
                                     viewModel.hapticAudioEngine.stopContinuousTone()
-                                    if (activeMode == CameraExploreMode.TACTILE_OBJECTS) {
+                                    val isSingleTap = maxTravelPx < 24f
+                                    if (activeMode == CameraExploreMode.TACTILE_OBJECTS && isSingleTap) {
                                         val obj = hoveredObject
                                         if (obj != null) {
-                                            val pct = (obj.estimatedProximity * 100).toInt()
-                                            viewModel.speak("${obj.label}, closeness $pct percent")
+                                            val meters = ObstacleAnalysisEngine.estimateDistanceMeters(obj.estimatedProximity)
+                                            val dist = ObstacleAnalysisEngine.describeDistance(obj.estimatedProximity)
+                                            viewModel.speak("${obj.label}, $dist, about $meters meters")
+                                        } else {
+                                            viewModel.speak("Empty space")
                                         }
                                     }
                                     fingerPoint = null
                                     break
                                 } else {
+                                    currentPos = updated.position
+                                    val d = hypot(currentPos.x - startPos.x, currentPos.y - startPos.y)
+                                    if (d > maxTravelPx) maxTravelPx = d
                                     nextEv.changes.forEach { it.consume() }
                                 }
                             }
@@ -613,7 +682,7 @@ fun CameraTactileScreen(
                     )
                 } else {
                     Text(
-                        text = "Left ear low beep = left side • Right ear high beep = right side • Faster beep = closer",
+                        text = "Left/right stereo tone = side • Faster = closer • Low double-thump = wall • Crisp tick = edge",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.LightGray
                     )

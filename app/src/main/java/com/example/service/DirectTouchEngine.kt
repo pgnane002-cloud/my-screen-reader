@@ -42,7 +42,9 @@ data class DirectGestureSpec(
     val isTap: Boolean,
     val isLongPress: Boolean,
     val isDrag: Boolean,
-    val direction: DirectSwipeDirection?
+    val direction: DirectSwipeDirection?,
+    val holdBeforeDragMs: Long = 0L,
+    val dragDurationMs: Long = durationMs
 )
 
 data class NodeBoundsCandidate(
@@ -131,7 +133,7 @@ object DirectTouchPathPlanner {
             )
         }
 
-        val initialHoldMs = (firstMoveTimeMs ?: last.timeMs) - first.timeMs
+        val initialHoldMs = ((firstMoveTimeMs ?: last.timeMs) - first.timeMs).coerceAtLeast(0L)
         val isDrag = initialHoldMs >= dragHoldThresholdMs.coerceAtLeast(200L)
         val dx = last.x - first.x
         val dy = last.y - first.y
@@ -141,24 +143,36 @@ object DirectTouchPathPlanner {
             if (dy >= 0f) DirectSwipeDirection.DOWN else DirectSwipeDirection.UP
         }
 
-        val sampled = downsamplePoints(rawPoints, MAX_PATH_POINTS)
-        // Preserve actual finger speed and distance within Android's safe dispatchGesture duration range
-        val clampedDuration = totalDuration.coerceIn(50L, 4000L)
+        val movePoints = if (isDrag && firstMoveTimeMs != null) {
+            rawPoints.dropWhile { it.timeMs < firstMoveTimeMs }.ifEmpty { rawPoints }
+        } else {
+            rawPoints
+        }
+        val sampled = downsamplePoints(movePoints, MAX_PATH_POINTS)
+        val totalClamped = totalDuration.coerceIn(50L, 4000L)
+        val holdMs = if (isDrag) initialHoldMs.coerceIn(320L, 1900L) else 0L
+        val moveDurMs = if (isDrag) {
+            (last.timeMs - (firstMoveTimeMs ?: first.timeMs)).coerceIn(120L, 3000L)
+        } else {
+            totalClamped
+        }
 
         return DirectGestureSpec(
             points = sampled,
-            durationMs = clampedDuration,
+            durationMs = if (isDrag) (holdMs + moveDurMs).coerceIn(440L, 4500L) else totalClamped,
             isTap = false,
             isLongPress = false,
             isDrag = isDrag,
-            direction = direction
+            direction = direction,
+            holdBeforeDragMs = holdMs,
+            dragDurationMs = moveDurMs
         )
     }
 
     /**
      * Generates a natural direct screen swipe matching normal human finger trajectories:
-     * - UP: slides finger from lower-middle toward top (opens app drawer on Home, scrolls down in lists).
-     * - DOWN: slides finger from upper-middle toward bottom (scrolls up / pulls shade).
+     * - UP: slides finger from lower-screen (above gesture bar) toward top (opens app list on Home).
+     * - DOWN: slides finger from near top edge toward bottom (opens notification shade / quick settings).
      * - LEFT: slides finger from right toward left (next Home page / carousel page).
      * - RIGHT: slides finger from left toward right (previous Home page / carousel page).
      */
@@ -174,14 +188,14 @@ object DirectTouchPathPlanner {
         val midY = h * 0.52f
 
         val (startX, startY, endX, endY, baseDuration) = when (direction) {
-            DirectSwipeDirection.UP -> SwipeCoords(midX, h * 0.78f, midX, h * 0.22f, 240L)
-            DirectSwipeDirection.DOWN -> SwipeCoords(midX, h * 0.24f, midX, h * 0.78f, 240L)
-            DirectSwipeDirection.LEFT -> SwipeCoords(w * 0.84f, midY, w * 0.16f, midY, 220L)
-            DirectSwipeDirection.RIGHT -> SwipeCoords(w * 0.16f, midY, w * 0.84f, midY, 220L)
+            DirectSwipeDirection.UP -> SwipeCoords(midX, h * 0.86f, midX, h * 0.16f, 220L)
+            DirectSwipeDirection.DOWN -> SwipeCoords(midX, h * 0.04f, midX, h * 0.78f, 260L)
+            DirectSwipeDirection.LEFT -> SwipeCoords(w * 0.88f, midY, w * 0.12f, midY, 210L)
+            DirectSwipeDirection.RIGHT -> SwipeCoords(w * 0.12f, midY, w * 0.88f, midY, 210L)
         }
 
         val durationMs = if (motion != null && motion.durationMs > 0L) {
-            motion.durationMs.coerceIn(90L, 520L)
+            motion.durationMs.coerceIn(90L, 480L)
         } else {
             baseDuration
         }
