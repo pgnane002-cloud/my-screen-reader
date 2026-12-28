@@ -26,7 +26,8 @@ data class SpeechSettings(
     val obstacleSensitivity: Float = 0.65f,
     val ttsEnginePackage: String = "",
     val ttsVoiceName: String = "",
-    val gestureSensitivityId: String = GestureSensitivity.NORMAL.id
+    val gestureSensitivityId: String = GestureSensitivity.NORMAL.id,
+    val guidedSetupCompleted: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)

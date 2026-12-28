@@ -33,7 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,6 +48,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.GranthaViewModel
 import com.example.ui.MainViewModel
@@ -60,6 +64,7 @@ import com.example.ui.screens.GesturesScreen
 import com.example.ui.screens.GranthaLibraryScreen
 import com.example.ui.screens.GranthaPreviewScreen
 import com.example.ui.screens.GranthaReaderScreen
+import com.example.ui.screens.GuidedSetupScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.ScreenOverviewScreen
@@ -88,6 +93,7 @@ object Routes {
     const val VERBOSITY = "verbosity"
     const val EXTENSION_BUILDER = "extension_builder"
     const val DIRECT_TOUCH = "direct_touch"
+    const val GUIDED_SETUP = "guided_setup"
 }
 
 private val secondaryRoutes = setOf(
@@ -103,7 +109,8 @@ private val secondaryRoutes = setOf(
     Routes.COMMUNITY,
     Routes.VERBOSITY,
     Routes.EXTENSION_BUILDER,
-    Routes.DIRECT_TOUCH
+    Routes.DIRECT_TOUCH,
+    Routes.GUIDED_SETUP
 )
 
 private data class NavTab(
@@ -130,6 +137,18 @@ fun AppNavigation(viewModel: MainViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
+    val speechSettings by viewModel.speechSettings.collectAsStateWithLifecycle()
+    val speechSettingsLoaded by viewModel.speechSettingsLoaded.collectAsStateWithLifecycle()
+    var autoGuidedShown by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(speechSettingsLoaded, speechSettings.guidedSetupCompleted) {
+        if (speechSettingsLoaded && !speechSettings.guidedSetupCompleted && !autoGuidedShown) {
+            autoGuidedShown = true
+            navController.navigate(Routes.GUIDED_SETUP) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.feedbackMessage.collect { msg ->
@@ -257,7 +276,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenDemoPhone = { navController.navigate(Routes.DEMO_PHONE) },
                                     onOpenCommunity = { navController.navigate(Routes.COMMUNITY) },
                                     onOpenExtensionBuilder = { navController.navigate(Routes.EXTENSION_BUILDER) },
-                                    onOpenDirectTouch = { navController.navigate(Routes.DIRECT_TOUCH) }
+                                    onOpenDirectTouch = { navController.navigate(Routes.DIRECT_TOUCH) },
+                                    onOpenGuidedSetup = { navController.navigate(Routes.GUIDED_SETUP) }
                                 )
                             }
                         }
@@ -321,7 +341,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenDirectTouch = { navController.navigate(Routes.DIRECT_TOUCH) },
                                     onOpenVoiceEngine = { navController.navigate(Routes.VOICE_ENGINE) },
                                     onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) },
-                                    onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) }
+                                    onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) },
+                                    onOpenGuidedSetup = { navController.navigate(Routes.GUIDED_SETUP) }
                                 )
                             }
                         }
@@ -407,6 +428,25 @@ fun AppNavigation(viewModel: MainViewModel) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 DirectTouchSettingsScreen(
                                     viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.GUIDED_SETUP) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                GuidedSetupScreen(
+                                    viewModel = viewModel,
+                                    onFinish = {
+                                        navController.navigate(Routes.HOME) {
+                                            popUpTo(Routes.HOME) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenExtensionBuilder = {
+                                        navController.navigate(Routes.EXTENSION_BUILDER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
                                     onBack = { navController.popBackStack() }
                                 )
                             }

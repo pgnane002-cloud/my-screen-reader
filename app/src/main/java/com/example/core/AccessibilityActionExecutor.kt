@@ -90,12 +90,12 @@ class AccessibilityActionExecutor(
             BuiltInAction.OPEN_RECENTS -> requireService(service, "Recent Apps") { it.openRecents() }
             BuiltInAction.OPEN_NOTIFICATIONS -> requireService(service, "Notifications") { it.openNotifications() }
             BuiltInAction.OPEN_QUICK_SETTINGS -> requireService(service, "Quick Settings") { it.openQuickSettings() }
-            BuiltInAction.NEXT_ITEM -> requireService(service, null) { it.moveFocusNext() }
-            BuiltInAction.PREVIOUS_ITEM -> requireService(service, null) { it.moveFocusPrevious() }
+            BuiltInAction.NEXT_ITEM -> requireService(service, null) { it.performControlBAction(forward = true) }
+            BuiltInAction.PREVIOUS_ITEM -> requireService(service, null) { it.performControlBAction(forward = false) }
             BuiltInAction.FIRST_ITEM -> requireService(service, null) { it.moveFocusFirst() }
             BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
-            BuiltInAction.SCROLL_UP -> requireService(service, null) { it.scrollScreen(false, scrollMotion) }
-            BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.scrollScreen(true, scrollMotion) }
+            BuiltInAction.SCROLL_UP -> requireService(service, null) { it.performControlAAction(forward = false, motionSample = scrollMotion) }
+            BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.performControlAAction(forward = true, motionSample = scrollMotion) }
             BuiltInAction.DIRECT_SWIPE_UP -> requireService(service, "Direct swipe up") { it.performDirectSwipe(DirectSwipeDirection.UP, scrollMotion) }
             BuiltInAction.DIRECT_SWIPE_DOWN -> requireService(service, "Direct swipe down") { it.performDirectSwipe(DirectSwipeDirection.DOWN, scrollMotion) }
             BuiltInAction.DIRECT_SWIPE_LEFT -> requireService(service, "Direct swipe left") { it.performDirectSwipe(DirectSwipeDirection.LEFT, scrollMotion) }
@@ -110,6 +110,7 @@ class AccessibilityActionExecutor(
             BuiltInAction.STOP_SPEAKING -> {
                 ttsManager.stop()
                 hapticAudioEngine.stopAll()
+                service?.resetDualControls(announceIfChanged = true)
             }
             BuiltInAction.REPEAT_LAST -> ttsManager.repeatLast()
             BuiltInAction.SPELL_WORD -> ttsManager.spellLast()
@@ -160,8 +161,14 @@ class AccessibilityActionExecutor(
             BuiltInAction.OPEN_TACTILE_OBJECTS -> _openCameraModeEvents.tryEmit(CameraExploreMode.TACTILE_OBJECTS)
             BuiltInAction.OPEN_OBSTACLE_GUIDE -> _openCameraModeEvents.tryEmit(CameraExploreMode.OBSTACLE_GUIDE)
             BuiltInAction.OPEN_BOOK_READER -> _openCameraModeEvents.tryEmit(CameraExploreMode.BOOK_READER)
-            BuiltInAction.NEXT_NAV_MODE -> requireService(service, null) { it.cycleNavigationMode(forward = true) }
-            BuiltInAction.PREV_NAV_MODE -> requireService(service, null) { it.cycleNavigationMode(forward = false) }
+            BuiltInAction.NEXT_NAV_MODE -> requireService(service, null) { it.cycleControlA(forward = true) }
+            BuiltInAction.PREV_NAV_MODE -> requireService(service, null) { it.cycleControlA(forward = false) }
+            BuiltInAction.NEXT_CONTROL_A -> requireService(service, null) { it.cycleControlA(forward = true) }
+            BuiltInAction.PREV_CONTROL_A -> requireService(service, null) { it.cycleControlA(forward = false) }
+            BuiltInAction.NEXT_CONTROL_B -> requireService(service, null) { it.cycleControlB(forward = true) }
+            BuiltInAction.PREV_CONTROL_B -> requireService(service, null) { it.cycleControlB(forward = false) }
+            BuiltInAction.RESET_READING_CONTROLS -> requireService(service, null) { it.resetDualControls(announceIfChanged = true) }
+            BuiltInAction.READ_EVERYTHING_OCR -> requireService(service, null) { it.readEverythingWithVision() }
             BuiltInAction.SCREEN_OVERVIEW -> requireService(service, null) { it.speakScreenOverview() }
             BuiltInAction.OPEN_SCREEN_OVERVIEW_LIST -> {
                 service?.refreshScreenOverviewStops()

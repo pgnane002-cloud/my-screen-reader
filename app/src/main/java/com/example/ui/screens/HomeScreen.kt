@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,11 +64,13 @@ fun HomeScreen(
     onOpenCommunity: () -> Unit = {},
     onOpenExtensionBuilder: () -> Unit = {},
     onOpenDirectTouch: () -> Unit = {},
+    onOpenGuidedSetup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
     val directOn by viewModel.directModeEnabled.collectAsStateWithLifecycle()
+    val dualControls by viewModel.dualControlState.collectAsStateWithLifecycle()
     val lastSpoken by viewModel.lastSpokenText.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isListening by viewModel.isListeningVoice.collectAsStateWithLifecycle()
@@ -175,6 +178,28 @@ fun HomeScreen(
         }
 
         item { SectionHeading("Guided Start & People") }
+
+        item {
+            AccessibleActionCard(
+                title = "Guided Setup (Telugu / English)",
+                subtitle = "Step-by-step friend guide for restricted settings, accessibility, notifications, and battery.",
+                icon = Icons.Rounded.AccessibilityNew,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenGuidedSetup,
+                testTag = "home_open_guided_setup"
+            )
+        }
+
+        item {
+            AccessibleActionCard(
+                title = "Read Everything (Tree + Vision)",
+                subtitle = "Scan unlabeled icons, images with text, games, and canvas. Control A: ${dualControls.controlA.displayName}, B: ${dualControls.controlB.displayName}.",
+                icon = Icons.Rounded.Visibility,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                onClick = viewModel::readEverythingWithVision,
+                testTag = "home_read_everything_vision"
+            )
+        }
 
         item {
             AccessibleActionCard(

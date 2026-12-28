@@ -53,6 +53,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as MyScreenReaderApp).container
 
     val speechSettings: StateFlow<SpeechSettings> = container.currentSpeechSettings
+    val speechSettingsLoaded: StateFlow<Boolean> = container.speechSettingsLoaded
+    val dualControlState = ScreenReaderAccessibilityService.dualControlState
+    val visionReadActive: StateFlow<Boolean> = ScreenReaderAccessibilityService.visionReadActive
     val soundFeedbackSettings: StateFlow<SoundFeedbackSettings> = container.currentSoundFeedbackSettings
     val focusSettings: StateFlow<FocusSettings> = container.currentFocusSettings
     val verbositySettings: StateFlow<VerbositySettings> = container.currentVerbositySettings
@@ -691,5 +694,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.hapticAudioEngine.playDirectModeSecondVibration(directTouchSettings.value)
         val secs = String.format("%.1f", directTouchSettings.value.secondVibrationDelayMs / 1000f)
         container.ttsManager.speak("Second vibration at $secs seconds. Release after this to turn Direct mode on or off.", flushQueue = true)
+    }
+
+    // ---- Guided Setup & Read Everything ----
+    fun completeGuidedSetup() {
+        updateSpeechSettings { it.copy(guidedSetupCompleted = true) }
+    }
+
+    fun readEverythingWithVision() {
+        triggerBuiltIn(BuiltInAction.READ_EVERYTHING_OCR)
     }
 }

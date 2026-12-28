@@ -64,8 +64,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -119,6 +122,7 @@ fun GesturesScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<GestureCategory?>(null) }
+    var showOnlyEmpty by remember { mutableStateOf(false) }
     var editingGesture by remember { mutableStateOf<GestureType?>(null) }
     var showAddVoiceDialog by remember { mutableStateOf(false) }
     var editingVoiceCommand by remember { mutableStateOf<VoiceCommandBinding?>(null) }
@@ -140,8 +144,18 @@ fun GesturesScreen(
         }
     }
 
-    val filteredGestures = remember(searchQuery, selectedCategory, bindings) {
+    fun isBindingEmpty(binding: GestureBinding?): Boolean {
+        return binding == null || (!binding.isCustomRoutine &&
+            (binding.actionId.isBlank() || binding.actionId == BuiltInAction.NONE.id))
+    }
+
+    val emptyGestureCount = remember(bindings) {
+        GestureType.entries.count { isBindingEmpty(bindings[it.id]) }
+    }
+
+    val filteredGestures = remember(searchQuery, selectedCategory, showOnlyEmpty, bindings) {
         GestureType.entries.filter { gesture ->
+            val emptyMatch = !showOnlyEmpty || isBindingEmpty(bindings[gesture.id])
             val catMatch = selectedCategory == null || gesture.category == selectedCategory
             val q = searchQuery.trim().lowercase()
             val actionName = viewModel.bindingLabel(bindings[gesture.id]).lowercase()
@@ -149,7 +163,7 @@ fun GesturesScreen(
                 gesture.displayName.lowercase().contains(q) ||
                 gesture.description.lowercase().contains(q) ||
                 actionName.contains(q)
-            catMatch && queryMatch
+            emptyMatch && catMatch && queryMatch
         }
     }
 
@@ -311,20 +325,31 @@ fun GesturesScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
-                    selected = selectedCategory == null,
-                    onClick = { selectedCategory = null },
+                    selected = selectedCategory == null && !showOnlyEmpty,
+                    onClick = {
+                        selectedCategory = null
+                        showOnlyEmpty = false
+                    },
                     label = { Text("All (${GestureType.entries.size})") },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
                 FilterChip(
-                    selected = selectedCategory == GestureCategory.SHAPES,
-                    onClick = { selectedCategory = GestureCategory.SHAPES },
-                    label = { Text("Shapes") },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    selected = showOnlyEmpty,
+                    onClick = {
+                        showOnlyEmpty = !showOnlyEmpty
+                        if (showOnlyEmpty) selectedCategory = null
+                    },
+                    label = { Text("Empty ($emptyGestureCount)") },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("gestures_filter_empty")
                 )
                 FilterChip(
                     selected = selectedCategory == GestureCategory.MULTI_FINGER,
-                    onClick = { selectedCategory = GestureCategory.MULTI_FINGER },
+                    onClick = {
+                        showOnlyEmpty = false
+                        selectedCategory = GestureCategory.MULTI_FINGER
+                    },
                     label = { Text("Multi-Finger") },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
@@ -336,19 +361,43 @@ fun GesturesScreen(
             ) {
                 FilterChip(
                     selected = selectedCategory == GestureCategory.SINGLE_TOUCH,
-                    onClick = { selectedCategory = GestureCategory.SINGLE_TOUCH },
+                    onClick = {
+                        showOnlyEmpty = false
+                        selectedCategory = GestureCategory.SINGLE_TOUCH
+                    },
                     label = { Text("1-Finger") },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
                 FilterChip(
                     selected = selectedCategory == GestureCategory.SWIPE_PATTERNS,
-                    onClick = { selectedCategory = GestureCategory.SWIPE_PATTERNS },
+                    onClick = {
+                        showOnlyEmpty = false
+                        selectedCategory = GestureCategory.SWIPE_PATTERNS
+                    },
                     label = { Text("Back & Forth") },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
                 FilterChip(
+                    selected = selectedCategory == GestureCategory.SHAPES,
+                    onClick = {
+                        showOnlyEmpty = false
+                        selectedCategory = GestureCategory.SHAPES
+                    },
+                    label = { Text("Shapes") },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
                     selected = selectedCategory == GestureCategory.PHONE_MOTION,
-                    onClick = { selectedCategory = GestureCategory.PHONE_MOTION },
+                    onClick = {
+                        showOnlyEmpty = false
+                        selectedCategory = GestureCategory.PHONE_MOTION
+                    },
                     label = { Text("Motion") },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
@@ -359,23 +408,53 @@ fun GesturesScreen(
 
         items(filteredGestures, key = { it.id }) { gesture ->
             val currentBinding = bindings[gesture.id]
+            val isEmpty = isBindingEmpty(currentBinding)
             val assignedLabel = viewModel.bindingLabel(currentBinding)
+            val dashColor = MaterialTheme.colorScheme.primary
+            val cardShape = RoundedCornerShape(18.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 68.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .then(
+                        if (isEmpty) {
+                            Modifier.drawBehind {
+                                drawRoundRect(
+                                    color = dashColor.copy(alpha = 0.65f),
+                                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                    style = Stroke(
+                                        width = 2.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f)
+                                    )
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clip(cardShape)
                     .clickable(role = Role.Button) {
                         viewModel.refreshContacts()
+                        if (isEmpty) {
+                            viewModel.speak("Empty box for ${gesture.displayName}. Choose what you want this gesture to do.")
+                        }
                         editingGesture = gesture
                     }
                     .semantics {
-                        contentDescription = "${gesture.displayName}. Currently runs $assignedLabel. Tap to change."
+                        contentDescription = if (isEmpty) {
+                            "${gesture.displayName}. Empty box, not assigned yet. Double tap to pick what you want this gesture to do."
+                        } else {
+                            "${gesture.displayName}. Currently runs $assignedLabel. Tap to change."
+                        }
                     }
                     .testTag("gesture_row_${gesture.id}"),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(18.dp)
+                color = if (isEmpty) {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = if (isEmpty) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = cardShape
             ) {
                 Row(
                     modifier = Modifier
@@ -384,9 +463,9 @@ fun GesturesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.TouchApp,
+                        imageVector = if (isEmpty) Icons.Rounded.Add else Icons.Rounded.TouchApp,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isEmpty) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp)
                     )
                     Spacer(Modifier.width(14.dp))
@@ -405,9 +484,13 @@ fun GesturesScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Runs: $assignedLabel",
+                            text = if (isEmpty) {
+                                "Empty box — tap to assign what you want"
+                            } else {
+                                "Runs: $assignedLabel"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = if (isEmpty) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
                         )
                     }
                     Icon(
@@ -606,7 +689,7 @@ fun GesturesScreen(
             title = { Text("Reset gestures to default?") },
             text = {
                 Text(
-                    "All gestures will return to their default actions (including 1-finger scroll up/down, 2-finger reading controls, and 3-finger first/last item). Your saved routines and voice commands will be kept."
+                    "All gestures will return to their default actions (1-finger right/left items, up/down scrolling, up-then-down Direct Swipe Down, down-then-up Direct Swipe Up, left-then-right/right-then-left page scroll, 2-finger dual reading controls A and B, and 3-finger swipes empty). Your saved routines and voice commands will be kept."
                 )
             },
             confirmButton = {

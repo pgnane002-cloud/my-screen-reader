@@ -8,10 +8,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.MyScreenReaderApp
@@ -63,6 +65,12 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
         private val _directModeEnabled = MutableStateFlow(false)
         val directModeEnabled: StateFlow<Boolean> = _directModeEnabled.asStateFlow()
+
+        private val _dualControlState = MutableStateFlow(DualControlState())
+        val dualControlState: StateFlow<DualControlState> = _dualControlState.asStateFlow()
+
+        private val _visionReadActive = MutableStateFlow(false)
+        val visionReadActive: StateFlow<Boolean> = _visionReadActive.asStateFlow()
     }
 
     private var focusedIndex: Int = -1
@@ -76,7 +84,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastHandledGestureId: Int = -1
     private var lastHandledGestureAtMs: Long = 0L
     private var textUnitIndex: Int = -1
+    private var controlATextIndex: Int = -1
+    private var controlBTextIndex: Int = -1
+    private var lastTextSourceForDual: String = ""
     private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
+    private val screenVisionReader by lazy { ScreenVisionReader() }
+    private var visionStops: List<ScreenVisionStop> = emptyList()
+    private var visionIndex: Int = -1
+    private var visionScanInProgress: Boolean = false
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + SafeErrorHandler.coroutineHandler("screen reader")
     )
@@ -413,6 +428,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         runCatching { app?.container?.ttsManager?.stop() }
+        resetDualControls(announceIfChanged = false)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -518,6 +534,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     lastFocusedText = labelText
                     lastFocusedBounds = Rect(targetBounds)
                     textUnitIndex = -1
+                    controlATextIndex = -1
+                    controlBTextIndex = -1
+                    clearVisionStops()
                     if (matchIdx >= 0) focusedIndex = matchIdx
 
                     val suppressedBySwipe = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
@@ -552,6 +571,11 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 focusedIndex = -1
                 textUnitIndex = -1
+                controlATextIndex = -1
+                controlBTextIndex = -1
+                lastTextSourceForDual = ""
+                clearVisionStops()
+                resetDualControls(announceIfChanged = false)
                 lastFocusedNode = null
                 lastFocusedStop = null
                 lastFocusedBounds.setEmpty()
@@ -714,29 +738,327 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---- Navigation Modes (Reading Controls) ----
+    // ---- Dual Reading Controls (Control A = Up/Down, Control B = Left/Right) ----
+    fun cycleControlA(forward: Boolean) {
+        val next = DualReadingControlsEngine.cycleControlA(_dualControlState.value, forward)
+        _dualControlState.value = next
+        controlATextIndex = -1
+        _currentNavMode.value = toLegacyNavMode(next.controlA)
+        app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
+        app?.container?.ttsManager?.speak(
+            DualReadingControlsEngine.announceControlA(next),
+            flushQueue = true,
+            delayMs = beforeSpeechDelayMs()
+        )
+    }
+
+    fun cycleControlB(forward: Boolean) {
+        val next = DualReadingControlsEngine.cycleControlB(_dualControlState.value, forward)
+        _dualControlState.value = next
+        controlBTextIndex = -1
+        app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
+        app?.container?.ttsManager?.speak(
+            DualReadingControlsEngine.announceControlB(next),
+            flushQueue = true,
+            delayMs = beforeSpeechDelayMs()
+        )
+    }
+
+    fun resetDualControls(announceIfChanged: Boolean = false) {
+        val wasCustom = !_dualControlState.value.isDefault
+        _dualControlState.value = DualReadingControlsEngine.resetToDefault()
+        _currentNavMode.value = NavigationMode.DEFAULT
+        textUnitIndex = -1
+        controlATextIndex = -1
+        controlBTextIndex = -1
+        lastTextSourceForDual = ""
+        if (announceIfChanged && wasCustom) {
+            app?.container?.ttsManager?.speak(
+                "Reading controls reset. Left and right: Items. Up and down: Scrolling.",
+                flushQueue = false
+            )
+        }
+    }
+
+    fun performControlAAction(forward: Boolean, motionSample: ScrollMotionSample? = null) {
+        val option = _dualControlState.value.controlA
+        if (option == ReadingControlOption.SCROLL) {
+            scrollScreen(forward, motionSample)
+            return
+        }
+        performOptionStep(option = option, forward = forward, isControlA = true)
+    }
+
+    fun performControlBAction(forward: Boolean) {
+        val option = _dualControlState.value.controlB
+        if (_visionReadActive.value && visionStops.isNotEmpty() && option == ReadingControlOption.ITEMS) {
+            stepVisionStop(forward)
+            return
+        }
+        if (option == ReadingControlOption.SCROLL) {
+            scrollScreen(forward, null)
+            return
+        }
+        performOptionStep(option = option, forward = forward, isControlA = false)
+    }
+
+    private fun performOptionStep(option: ReadingControlOption, forward: Boolean, isControlA: Boolean) {
+        if (option.isTextGranularity) {
+            moveDualTextUnit(forward = forward, option = option, isControlA = isControlA)
+            return
+        }
+        val mode = toLegacyNavMode(option)
+        if (forward) moveFocusNextInMode(mode) else moveFocusPreviousInMode(mode)
+    }
+
+    private fun moveDualTextUnit(forward: Boolean, option: ReadingControlOption, isControlA: Boolean) {
+        val sourceText = lastFocusedText.ifBlank {
+            rebuildStops().getOrNull(focusedIndex)?.label.orEmpty()
+        }
+        if (sourceText.isBlank()) {
+            resetDualControls(announceIfChanged = false)
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak("Nothing focused. Controls reset to Items and Scrolling.")
+            return
+        }
+        if (sourceText != lastTextSourceForDual) {
+            lastTextSourceForDual = sourceText
+            controlATextIndex = -1
+            controlBTextIndex = -1
+        }
+        val units = DualReadingControlsEngine.splitTextUnits(sourceText, option)
+        if (units.isEmpty()) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            return
+        }
+        val currentIdx = if (isControlA) controlATextIndex else controlBTextIndex
+        val next = if (forward) currentIdx + 1 else currentIdx - 1
+        if (next < 0 || next > units.lastIndex) {
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak(
+                if (forward) "End of ${option.displayName.lowercase()}" else "Start of ${option.displayName.lowercase()}",
+                delayMs = beforeSpeechDelayMs()
+            )
+            return
+        }
+        if (isControlA) controlATextIndex = next else controlBTextIndex = next
+        app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
+        app?.container?.ttsManager?.speak(units[next], flushQueue = true, delayMs = beforeSpeechDelayMs())
+    }
+
+    private fun toLegacyNavMode(option: ReadingControlOption): NavigationMode = when (option) {
+        ReadingControlOption.SCROLL, ReadingControlOption.ITEMS -> NavigationMode.DEFAULT
+        ReadingControlOption.WORDS -> NavigationMode.WORDS
+        ReadingControlOption.CHARACTERS -> NavigationMode.CHARACTERS
+        ReadingControlOption.LINES -> NavigationMode.LINES
+        ReadingControlOption.PARAGRAPHS -> NavigationMode.PARAGRAPHS
+        ReadingControlOption.HEADINGS -> NavigationMode.HEADINGS
+        ReadingControlOption.BUTTONS -> NavigationMode.BUTTONS
+        ReadingControlOption.LINKS -> NavigationMode.LINKS
+        ReadingControlOption.CONTROLS -> NavigationMode.CONTROLS
+        ReadingControlOption.EDIT_BOXES -> NavigationMode.EDIT_BOXES
+    }
+
+    // ---- Read Everything (Accessibility Tree + ML Kit OCR / Object Vision) ----
+    private fun clearVisionStops() {
+        visionStops = emptyList()
+        visionIndex = -1
+        _visionReadActive.value = false
+    }
+
+    private fun stepVisionStop(forward: Boolean) {
+        val stops = visionStops
+        if (stops.isEmpty()) {
+            clearVisionStops()
+            return
+        }
+        val next = if (visionIndex < 0) {
+            0
+        } else if (forward) {
+            (visionIndex + 1).coerceAtMost(stops.lastIndex)
+        } else {
+            (visionIndex - 1).coerceAtLeast(0)
+        }
+        val hitEdge = (next == visionIndex && stops.size > 1) || stops.size == 1 && visionIndex == 0
+        visionIndex = next
+        val stop = stops[next]
+        lastFocusedText = stop.label
+        lastFocusedBounds = Rect(stop.left, stop.top, stop.right, stop.bottom)
+        controlATextIndex = -1
+        controlBTextIndex = -1
+        app?.container?.earconSoundEngine?.play(
+            if (hitEdge) EarconType.BOUNDARY else if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV
+        )
+        val prefix = if (hitEdge) {
+            if (forward) "Last item. " else "First item. "
+        } else ""
+        app?.container?.ttsManager?.speak(
+            prefix + stop.spokenText,
+            flushQueue = true,
+            recordAsLast = true,
+            delayMs = beforeSpeechDelayMs()
+        )
+    }
+
+    fun readEverythingWithVision() {
+        if (visionScanInProgress) {
+            app?.container?.ttsManager?.speak("Still scanning screen.", flushQueue = true)
+            return
+        }
+        val treeStops = rebuildStops()
+        val treeBoxes = treeStops.map { stop ->
+            VisionBox(
+                label = stop.label,
+                left = stop.bounds.left,
+                top = stop.bounds.top,
+                right = stop.bounds.right,
+                bottom = stop.bounds.bottom,
+                source = VisionSource.TREE,
+                isInteractive = stop.isButton || stop.isLink || stop.isControl || stop.isEditable,
+                roleName = stop.roleName
+            )
+        }
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels.coerceAtLeast(1)
+        val screenH = metrics.heightPixels.coerceAtLeast(1)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+            applyVisionResults(fallbackMerged, visionAvailable = false)
+            return
+        }
+
+        visionScanInProgress = true
+        app?.container?.ttsManager?.speak("Reading everything on screen...", flushQueue = true)
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val copyBitmap = try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            try {
+                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            } finally {
+                                runCatching { hwBuffer.close() }
+                            }
+                        } catch (_: Throwable) {
+                            null
+                        }
+
+                        if (copyBitmap == null) {
+                            visionScanInProgress = false
+                            val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+                            applyVisionResults(fallbackMerged, visionAvailable = false)
+                            return
+                        }
+
+                        serviceScope.launch(Dispatchers.Default) {
+                            val merged = try {
+                                screenVisionReader.scanBitmap(
+                                    bitmap = copyBitmap,
+                                    screenWidth = screenW,
+                                    screenHeight = screenH,
+                                    treeBoxes = treeBoxes
+                                )
+                            } catch (_: Throwable) {
+                                ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+                            } finally {
+                                runCatching { copyBitmap.recycle() }
+                            }
+                            launch(Dispatchers.Main) {
+                                visionScanInProgress = false
+                                applyVisionResults(merged, visionAvailable = true)
+                            }
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        visionScanInProgress = false
+                        val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+                        applyVisionResults(fallbackMerged, visionAvailable = false)
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            visionScanInProgress = false
+            val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+            applyVisionResults(fallbackMerged, visionAvailable = false)
+        }
+    }
+
+    private fun applyVisionResults(results: List<ScreenVisionStop>, visionAvailable: Boolean) {
+        if (results.isEmpty()) {
+            clearVisionStops()
+            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            app?.container?.ttsManager?.speak(
+                if (visionAvailable) "No text or visible items found on this screen."
+                else "Screen vision is not available right now, and no screen items were found.",
+                flushQueue = true
+            )
+            return
+        }
+        visionStops = results
+        visionIndex = 0
+        _visionReadActive.value = true
+        val ocrCount = results.count { it.source == VisionSource.OCR_TEXT }
+        val objCount = results.count { it.source == VisionSource.VISUAL_OBJECT }
+        val first = results.first()
+        lastFocusedText = first.label
+        lastFocusedBounds = Rect(first.left, first.top, first.right, first.bottom)
+
+        val summary = buildString {
+            append("Found ${results.size} items")
+            if (visionAvailable && (ocrCount > 0 || objCount > 0)) {
+                val extras = buildList {
+                    if (ocrCount > 0) add("$ocrCount text in images")
+                    if (objCount > 0) add("$objCount visible items")
+                }
+                append(", including ").append(extras.joinToString(" and "))
+            } else if (!visionAvailable) {
+                append(" from accessibility tree only. Screen image scan requires Android 11 or newer")
+            }
+            append(". Swipe right for next, double tap to press. First: ")
+            append(first.spokenText)
+        }
+        app?.container?.earconSoundEngine?.play(EarconType.WINDOW_OPENED)
+        app?.container?.ttsManager?.speak(summary, flushQueue = true, recordAsLast = true)
+    }
+
+    // ---- Navigation Modes (Reading Controls — kept compatible) ----
     fun setNavigationMode(mode: NavigationMode) {
         _currentNavMode.value = mode
         textUnitIndex = -1
+        controlATextIndex = -1
+        val mapped = when (mode) {
+            NavigationMode.DEFAULT -> ReadingControlOption.SCROLL
+            NavigationMode.CHARACTERS -> ReadingControlOption.CHARACTERS
+            NavigationMode.WORDS -> ReadingControlOption.WORDS
+            NavigationMode.LINES -> ReadingControlOption.LINES
+            NavigationMode.PARAGRAPHS -> ReadingControlOption.PARAGRAPHS
+            NavigationMode.HEADINGS,
+            NavigationMode.HEADING_1,
+            NavigationMode.HEADING_2,
+            NavigationMode.HEADING_3 -> ReadingControlOption.HEADINGS
+            NavigationMode.BUTTONS -> ReadingControlOption.BUTTONS
+            NavigationMode.LINKS -> ReadingControlOption.LINKS
+            NavigationMode.CONTROLS -> ReadingControlOption.CONTROLS
+            NavigationMode.EDIT_BOXES -> ReadingControlOption.EDIT_BOXES
+            else -> ReadingControlOption.SCROLL
+        }
+        _dualControlState.value = _dualControlState.value.copy(controlA = mapped)
         app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
         app?.container?.ttsManager?.speak(
-            "Reading control: ${mode.readingControlLabel}",
+            "Control A: ${mapped.displayName}",
             flushQueue = true,
             delayMs = beforeSpeechDelayMs()
         )
     }
 
     fun cycleNavigationMode(forward: Boolean) {
-        val controls = NavigationMode.readingControls
-        val currentIdx = controls.indexOf(_currentNavMode.value)
-        val nextIdx = if (currentIdx < 0) {
-            if (forward) 0 else controls.lastIndex
-        } else if (forward) {
-            (currentIdx + 1) % controls.size
-        } else {
-            if (currentIdx == 0) controls.lastIndex else currentIdx - 1
-        }
-        setNavigationMode(controls[nextIdx])
+        cycleControlA(forward)
     }
 
     fun setGranularity(newGranularity: ReadingGranularity) {
@@ -860,11 +1182,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun moveFocusNext() {
-        val mode = _currentNavMode.value
-        if (isTextGranularityMode(mode)) {
-            moveTextUnit(forward = true, mode = mode)
-            return
-        }
+        performControlBAction(forward = true)
+    }
+
+    fun moveFocusPrevious() {
+        performControlBAction(forward = false)
+    }
+
+    private fun moveFocusNextInMode(mode: NavigationMode) {
         val allStops = rebuildStops()
         val filtered = FocusNodeTree.filterByMode(allStops, mode)
         if (filtered.isEmpty()) {
@@ -878,7 +1203,6 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         } else if (currentPos < filtered.lastIndex) {
             currentPos + 1
         } else {
-            // Reached last visible item: automatically scroll forward and continue if more items exist
             scrollAndFocus(
                 forward = true,
                 filterMode = mode,
@@ -896,12 +1220,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         )
     }
 
-    fun moveFocusPrevious() {
-        val mode = _currentNavMode.value
-        if (isTextGranularityMode(mode)) {
-            moveTextUnit(forward = false, mode = mode)
-            return
-        }
+    private fun moveFocusPreviousInMode(mode: NavigationMode) {
         val allStops = rebuildStops()
         val filtered = FocusNodeTree.filterByMode(allStops, mode)
         if (filtered.isEmpty()) {
@@ -915,7 +1234,6 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         } else if (currentPos > 0) {
             currentPos - 1
         } else {
-            // Reached first visible item: automatically scroll backward and continue if more items exist
             scrollAndFocus(
                 forward = false,
                 filterMode = mode,
@@ -1067,13 +1385,34 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     fun activateFocused(): Boolean {
         return try {
+            if (_visionReadActive.value && visionIndex in visionStops.indices) {
+                val target = visionStops[visionIndex]
+                app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
+                dispatchTapPx(target.centerX, target.centerY)
+                app?.container?.ttsManager?.speak("Tapped ${target.label}", flushQueue = true)
+                return true
+            }
             val node = findCurrentNode() ?: return false
             app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!clicked && !lastFocusedBounds.isEmpty) {
+                dispatchTapPx(lastFocusedBounds.exactCenterX(), lastFocusedBounds.exactCenterY())
+                return true
+            }
+            clicked
         } catch (t: Throwable) {
             SafeErrorHandler.reportError(this, "button click", t, "Sorry, could not tap that item.")
             false
         }
+    }
+
+    private fun dispatchTapPx(x: Float, y: Float, durationMs: Long = 70L) {
+        val safeX = x.coerceAtLeast(1f)
+        val safeY = y.coerceAtLeast(1f)
+        val path = Path().apply { moveTo(safeX, safeY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val desc = GestureDescription.Builder().addStroke(stroke).build()
+        runCatching { dispatchGesture(desc, null, null) }
     }
 
     fun longPressFocused(): Boolean {

@@ -72,6 +72,9 @@ class AppContainer(context: Context) {
     private val _currentSpeechSettings = MutableStateFlow(SpeechSettings())
     val currentSpeechSettings: StateFlow<SpeechSettings> = _currentSpeechSettings.asStateFlow()
 
+    private val _speechSettingsLoaded = MutableStateFlow(false)
+    val speechSettingsLoaded: StateFlow<Boolean> = _speechSettingsLoaded.asStateFlow()
+
     private val _currentSoundFeedbackSettings = MutableStateFlow(SoundFeedbackSettings())
     val currentSoundFeedbackSettings: StateFlow<SoundFeedbackSettings> = _currentSoundFeedbackSettings.asStateFlow()
 
@@ -207,6 +210,7 @@ class AppContainer(context: Context) {
         appScope.launch {
             preferencesRepository.speechSettings.collect { settings ->
                 _currentSpeechSettings.value = settings
+                _speechSettingsLoaded.value = true
                 ttsManager.applySettings(settings)
                 hapticAudioEngine.hapticsEnabled = settings.hapticEnabled
                 hapticAudioEngine.soundEnabled = settings.soundFeedbackEnabled

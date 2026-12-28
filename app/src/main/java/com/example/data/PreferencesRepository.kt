@@ -149,6 +149,7 @@ class PreferencesRepository(private val context: Context) {
 
         val legacyV1 = DefaultBindings.legacyV1GestureDefaults()
         val legacyV2 = DefaultBindings.legacyV2GestureDefaults()
+        val legacyV3 = DefaultBindings.legacyV3GestureDefaults()
         val parsed = runCatching { gestureListAdapter.fromJson(rawJson) }.getOrNull() ?: return merged
         for (binding in parsed) {
             val isUntouched = binding.gestureId !in customizedIds &&
@@ -157,7 +158,8 @@ class PreferencesRepository(private val context: Context) {
                 binding.targetValue.isBlank()
             val isUntouchedV1Default = savedVersion < 2 && isUntouched && legacyV1[binding.gestureId] == binding.actionId
             val isUntouchedV2Default = savedVersion < 3 && isUntouched && legacyV2[binding.gestureId] == binding.actionId
-            if (!isUntouchedV1Default && !isUntouchedV2Default) {
+            val isUntouchedV3Default = savedVersion < 4 && isUntouched && legacyV3[binding.gestureId] == binding.actionId
+            if (!isUntouchedV1Default && !isUntouchedV2Default && !isUntouchedV3Default) {
                 merged[binding.gestureId] = binding
             }
         }

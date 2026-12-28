@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
@@ -70,6 +71,7 @@ fun SettingsScreen(
     onOpenVoiceEngine: () -> Unit,
     onOpenScreenOverview: () -> Unit,
     onOpenGestureTest: () -> Unit,
+    onOpenGuidedSetup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,6 +117,17 @@ fun SettingsScreen(
         }
 
         item { SectionHeading("Sounds, Focus & Voice") }
+
+        item {
+            AccessibleActionCard(
+                title = "Guided Setup Wizard",
+                subtitle = "Run the step-by-step Telugu/English setup for restricted settings, accessibility, notifications, and battery.",
+                icon = Icons.Rounded.AccessibilityNew,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenGuidedSetup,
+                testTag = "settings_open_guided_setup"
+            )
+        }
 
         item {
             AccessibleActionCard(

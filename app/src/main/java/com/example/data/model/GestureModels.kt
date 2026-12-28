@@ -209,8 +209,14 @@ enum class BuiltInAction(
     OPEN_OBSTACLE_GUIDE("open_obstacle_guide", "Start Walking Guide", "Warn left and right obstacles with sound", ActionCategory.EXPLORE),
     OPEN_BOOK_READER("open_book_reader", "Read a Printed Book", "Scan a page and read or touch words aloud", ActionCategory.EXPLORE),
     NEARBY_PLACES("nearby_places", "Speak Nearby Info", "Read area details around your location", ActionCategory.EXPLORE),
-    NEXT_NAV_MODE("next_nav_mode", "Next Reading Control", "Cycle reading controls: default, headings, buttons, links, controls, edit boxes, characters, words, lines", ActionCategory.NAVIGATION),
-    PREV_NAV_MODE("prev_nav_mode", "Previous Reading Control", "Go back to the previous reading control", ActionCategory.NAVIGATION),
+    NEXT_NAV_MODE("next_nav_mode", "Next Reading Control (A)", "Cycle Control A (used by one-finger swipe up and down)", ActionCategory.NAVIGATION),
+    PREV_NAV_MODE("prev_nav_mode", "Previous Reading Control (A)", "Cycle Control A backward (used by one-finger swipe up and down)", ActionCategory.NAVIGATION),
+    NEXT_CONTROL_A("next_control_a", "Next Control A (Up/Down)", "Change Control A used by one-finger swipe up and down", ActionCategory.NAVIGATION),
+    PREV_CONTROL_A("prev_control_a", "Previous Control A (Up/Down)", "Change Control A backward for one-finger swipe up and down", ActionCategory.NAVIGATION),
+    NEXT_CONTROL_B("next_control_b", "Next Control B (Left/Right)", "Change Control B used by one-finger swipe left and right", ActionCategory.NAVIGATION),
+    PREV_CONTROL_B("prev_control_b", "Previous Control B (Left/Right)", "Change Control B backward for one-finger swipe left and right", ActionCategory.NAVIGATION),
+    RESET_READING_CONTROLS("reset_reading_controls", "Reset Reading Controls", "Reset left/right to Items and up/down to Scrolling", ActionCategory.NAVIGATION),
+    READ_EVERYTHING_OCR("read_everything_ocr", "Read Everything (Tree + Vision)", "Read unlabeled icons, canvas, games, and images with text using screen vision", ActionCategory.EXPLORE),
     SCREEN_OVERVIEW("screen_overview", "Screen Overview", "Speak counts of buttons, headings, links, and edit boxes without moving focus", ActionCategory.EXPLORE),
     OPEN_SCREEN_OVERVIEW_LIST("open_screen_overview", "Browse Screen List", "Open a simple list of all buttons and headings to jump directly", ActionCategory.EXPLORE),
     WHERE_AM_I("where_am_i", "Where Am I on Screen", "Speak app name, screen title, focused item, type, and position", ActionCategory.EXPLORE);
@@ -259,20 +265,20 @@ object DefaultBindings {
         GestureType.SWIPE_LEFT.id to GestureBinding(GestureType.SWIPE_LEFT.id, BuiltInAction.PREVIOUS_ITEM.id),
         GestureType.SWIPE_UP.id to GestureBinding(GestureType.SWIPE_UP.id, BuiltInAction.SCROLL_UP.id),
         GestureType.SWIPE_DOWN.id to GestureBinding(GestureType.SWIPE_DOWN.id, BuiltInAction.SCROLL_DOWN.id),
-        GestureType.SWIPE_UP_DOWN.id to GestureBinding(GestureType.SWIPE_UP_DOWN.id, BuiltInAction.SCREEN_OVERVIEW.id),
-        GestureType.SWIPE_DOWN_UP.id to GestureBinding(GestureType.SWIPE_DOWN_UP.id, BuiltInAction.WHERE_AM_I.id),
+        GestureType.SWIPE_UP_DOWN.id to GestureBinding(GestureType.SWIPE_UP_DOWN.id, BuiltInAction.DIRECT_SWIPE_DOWN.id),
+        GestureType.SWIPE_DOWN_UP.id to GestureBinding(GestureType.SWIPE_DOWN_UP.id, BuiltInAction.DIRECT_SWIPE_UP.id),
         GestureType.SWIPE_LEFT_RIGHT.id to GestureBinding(GestureType.SWIPE_LEFT_RIGHT.id, BuiltInAction.DIRECT_SWIPE_RIGHT.id),
         GestureType.SWIPE_RIGHT_LEFT.id to GestureBinding(GestureType.SWIPE_RIGHT_LEFT.id, BuiltInAction.DIRECT_SWIPE_LEFT.id),
-        GestureType.TWO_FINGER_SWIPE_UP.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_UP.id, BuiltInAction.PREV_NAV_MODE.id),
-        GestureType.TWO_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_DOWN.id, BuiltInAction.NEXT_NAV_MODE.id),
-        GestureType.TWO_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_LEFT.id, BuiltInAction.GO_BACK.id),
-        GestureType.TWO_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_RIGHT.id, BuiltInAction.OPEN_NOTIFICATIONS.id),
+        GestureType.TWO_FINGER_SWIPE_UP.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_UP.id, BuiltInAction.PREV_CONTROL_A.id),
+        GestureType.TWO_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_DOWN.id, BuiltInAction.NEXT_CONTROL_A.id),
+        GestureType.TWO_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_LEFT.id, BuiltInAction.PREV_CONTROL_B.id),
+        GestureType.TWO_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_RIGHT.id, BuiltInAction.NEXT_CONTROL_B.id),
         GestureType.TWO_FINGER_DOUBLE_TAP.id to GestureBinding(GestureType.TWO_FINGER_DOUBLE_TAP.id, BuiltInAction.STOP_SPEAKING.id),
         GestureType.TWO_FINGER_TRIPLE_TAP.id to GestureBinding(GestureType.TWO_FINGER_TRIPLE_TAP.id, BuiltInAction.CURRENT_TIME.id),
-        GestureType.THREE_FINGER_SWIPE_UP.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_UP.id, BuiltInAction.FIRST_ITEM.id),
-        GestureType.THREE_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_DOWN.id, BuiltInAction.LAST_ITEM.id),
-        GestureType.THREE_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_LEFT.id, BuiltInAction.READ_BY_WORD.id),
-        GestureType.THREE_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_RIGHT.id, BuiltInAction.READ_BY_CHARACTER.id),
+        GestureType.THREE_FINGER_SWIPE_UP.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_UP.id, BuiltInAction.NONE.id),
+        GestureType.THREE_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_DOWN.id, BuiltInAction.NONE.id),
+        GestureType.THREE_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_LEFT.id, BuiltInAction.NONE.id),
+        GestureType.THREE_FINGER_SWIPE_RIGHT.id to GestureBinding(GestureType.THREE_FINGER_SWIPE_RIGHT.id, BuiltInAction.NONE.id),
         GestureType.THREE_FINGER_DOUBLE_TAP.id to GestureBinding(GestureType.THREE_FINGER_DOUBLE_TAP.id, BuiltInAction.BATTERY_LEVEL.id),
         GestureType.TWO_FINGER_TAP.id to GestureBinding(GestureType.TWO_FINGER_TAP.id, BuiltInAction.NONE.id),
         GestureType.THREE_FINGER_TAP.id to GestureBinding(GestureType.THREE_FINGER_TAP.id, BuiltInAction.NONE.id),
@@ -299,7 +305,7 @@ object DefaultBindings {
         GestureType.VOICE_COMMAND.id to GestureBinding(GestureType.VOICE_COMMAND.id, BuiltInAction.VOICE_TYPING.id)
     )
 
-    const val CURRENT_GESTURE_DEFAULTS_VERSION = 3
+    const val CURRENT_GESTURE_DEFAULTS_VERSION = 4
 
     /**
      * Previous factory defaults for gestures updated in v2 so untouched bindings
@@ -322,6 +328,23 @@ object DefaultBindings {
         GestureType.SWIPE_RIGHT_LEFT.id to BuiltInAction.REPEAT_LAST.id
     )
 
+    /**
+     * Previous v3 defaults updated in v4 to Dual Reading Controls, Direct Up/Down back-and-forth,
+     * and empty Do Nothing 3-finger swipes.
+     */
+    fun legacyV3GestureDefaults(): Map<String, String> = mapOf(
+        GestureType.SWIPE_UP_DOWN.id to BuiltInAction.SCREEN_OVERVIEW.id,
+        GestureType.SWIPE_DOWN_UP.id to BuiltInAction.WHERE_AM_I.id,
+        GestureType.TWO_FINGER_SWIPE_UP.id to BuiltInAction.PREV_NAV_MODE.id,
+        GestureType.TWO_FINGER_SWIPE_DOWN.id to BuiltInAction.NEXT_NAV_MODE.id,
+        GestureType.TWO_FINGER_SWIPE_LEFT.id to BuiltInAction.GO_BACK.id,
+        GestureType.TWO_FINGER_SWIPE_RIGHT.id to BuiltInAction.OPEN_NOTIFICATIONS.id,
+        GestureType.THREE_FINGER_SWIPE_UP.id to BuiltInAction.FIRST_ITEM.id,
+        GestureType.THREE_FINGER_SWIPE_DOWN.id to BuiltInAction.LAST_ITEM.id,
+        GestureType.THREE_FINGER_SWIPE_LEFT.id to BuiltInAction.READ_BY_WORD.id,
+        GestureType.THREE_FINGER_SWIPE_RIGHT.id to BuiltInAction.READ_BY_CHARACTER.id
+    )
+
     fun voiceCommands(): List<VoiceCommandBinding> = listOf(
         VoiceCommandBinding("vc_home", "go home", BuiltInAction.GO_HOME.id),
         VoiceCommandBinding("vc_back", "go back", BuiltInAction.GO_BACK.id),
@@ -331,6 +354,7 @@ object DefaultBindings {
         VoiceCommandBinding("vc_torch", "flashlight", BuiltInAction.TOGGLE_TORCH.id),
         VoiceCommandBinding("vc_stop", "stop", BuiltInAction.STOP_SPEAKING.id),
         VoiceCommandBinding("vc_read", "read screen", BuiltInAction.READ_FROM_TOP.id),
+        VoiceCommandBinding("vc_read_all", "read everything", BuiltInAction.READ_EVERYTHING_OCR.id),
         VoiceCommandBinding("vc_walk", "walking mode", BuiltInAction.OPEN_OBSTACLE_GUIDE.id),
         VoiceCommandBinding("vc_book", "read book", BuiltInAction.OPEN_BOOK_READER.id),
         VoiceCommandBinding("vc_feel", "feel objects", BuiltInAction.OPEN_TACTILE_OBJECTS.id),

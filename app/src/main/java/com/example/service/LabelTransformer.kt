@@ -395,7 +395,9 @@ object LabelTransformer {
             }
         }
 
-        return raw.ifBlank { "Unlabelled item" }
+        if (raw.isNotBlank()) return raw
+        val corner = describeCorner(ctx.bounds, ctx.screenBounds)
+        return if (corner.isNotBlank()) "Screen item, $corner" else "Screen item"
     }
 
     fun guessFromResourceId(viewIdResourceName: String?): String? {
