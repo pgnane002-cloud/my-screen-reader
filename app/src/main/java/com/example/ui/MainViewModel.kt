@@ -13,6 +13,7 @@ import com.example.data.model.ContactPersonItem
 import com.example.data.model.CustomExtension
 import com.example.data.model.CustomSoundScheme
 import com.example.data.model.EarconToneSpec
+import com.example.data.model.DirectTouchSettings
 import com.example.data.model.EarconType
 import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
@@ -55,6 +56,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val soundFeedbackSettings: StateFlow<SoundFeedbackSettings> = container.currentSoundFeedbackSettings
     val focusSettings: StateFlow<FocusSettings> = container.currentFocusSettings
     val verbositySettings: StateFlow<VerbositySettings> = container.currentVerbositySettings
+    val directTouchSettings: StateFlow<DirectTouchSettings> = container.currentDirectTouchSettings
+    val directModeEnabled: StateFlow<Boolean> = ScreenReaderAccessibilityService.directModeEnabled
     val extensions: StateFlow<List<CustomExtension>> = container.currentExtensions
     val extensionApiKeys: StateFlow<ExtensionApiKeys> = container.currentExtensionApiKeys
     val gestureBindings: StateFlow<Map<String, GestureBinding>> = container.currentGestureBindings
@@ -656,5 +659,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startExtensionVoiceInput() {
         val lang = SpeechLanguage.fromCode(speechSettings.value.languageCode)
         container.voiceCommandManager.startListening(lang, dictationMode = true)
+    }
+
+    // ---- Direct Touch Mode ----
+    fun updateDirectTouchSettings(transform: (DirectTouchSettings) -> DirectTouchSettings) {
+        val next = transform(directTouchSettings.value).normalized()
+        viewModelScope.launch {
+            container.preferencesRepository.saveDirectTouchSettings(next)
+            ScreenReaderAccessibilityService.activeService.value?.applyDirectTouchSettings(next)
+        }
+    }
+
+    fun toggleDirectMode() {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc != null) {
+            svc.toggleDirectMode(speakFeedback = true)
+        } else {
+            val msg = "Turn on MyScreenReader in Accessibility Settings to use Direct Touch Mode."
+            _feedbackMessage.tryEmit(msg)
+            container.ttsManager.speak(msg)
+        }
+    }
+
+    fun testFirstDirectVibration() {
+        container.hapticAudioEngine.playDirectModeFirstVibration(directTouchSettings.value)
+        val secs = String.format("%.1f", directTouchSettings.value.firstVibrationDelayMs / 1000f)
+        container.ttsManager.speak("First vibration at $secs seconds. Release here for normal long press only.", flushQueue = true)
+    }
+
+    fun testSecondDirectVibration() {
+        container.hapticAudioEngine.playDirectModeSecondVibration(directTouchSettings.value)
+        val secs = String.format("%.1f", directTouchSettings.value.secondVibrationDelayMs / 1000f)
+        container.ttsManager.speak("Second vibration at $secs seconds. Release after this to turn Direct mode on or off.", flushQueue = true)
     }
 }

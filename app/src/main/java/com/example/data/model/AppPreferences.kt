@@ -37,6 +37,7 @@ data class UserProfileBackup(
     val soundFeedbackSettings: SoundFeedbackSettings = SoundFeedbackSettings(),
     val focusSettings: FocusSettings = FocusSettings(),
     val verbositySettings: VerbositySettings = VerbositySettings(),
+    val directTouchSettings: DirectTouchSettings = DirectTouchSettings(),
     val gestureBindings: List<GestureBinding> = emptyList(),
     val voiceCommands: List<VoiceCommandBinding> = emptyList(),
     val routines: List<AutomationRoutine> = emptyList(),

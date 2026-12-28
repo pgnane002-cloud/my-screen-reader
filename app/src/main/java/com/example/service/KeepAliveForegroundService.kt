@@ -33,8 +33,19 @@ class KeepAliveForegroundService : Service() {
         const val NOTIFICATION_ID = 4101
         const val ACTION_START = "com.example.action.KEEP_ALIVE_START"
         const val ACTION_STOP = "com.example.action.KEEP_ALIVE_STOP"
+        const val ACTION_TURN_OFF_DIRECT_MODE = "com.example.action.TURN_OFF_DIRECT_MODE"
         const val ACTION_RESTART_BROADCAST = "com.example.action.RESTART_KEEP_ALIVE"
         private const val RESTART_REQUEST_CODE = 4102
+        private const val DIRECT_OFF_REQUEST_CODE = 4103
+
+        fun refreshNotification(context: Context) {
+            val appCtx = context.applicationContext
+            if (!isAccessibilityServiceEnabled(appCtx) && !ScreenReaderAccessibilityService.isRunning.value) return
+            val intent = Intent(appCtx, KeepAliveForegroundService::class.java).apply {
+                action = ACTION_START
+            }
+            runCatching { appCtx.startService(intent) }
+        }
 
         @Volatile
         private var explicitStopRequested = false
@@ -161,6 +172,9 @@ class KeepAliveForegroundService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            if (intent?.action == ACTION_TURN_OFF_DIRECT_MODE) {
+                ScreenReaderAccessibilityService.activeService.value?.setDirectModeEnabled(false, speakFeedback = true)
+            }
             explicitStopRequested = false
             ensureNotificationChannel()
             promoteToForeground()
@@ -267,10 +281,22 @@ class KeepAliveForegroundService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val directOn = ScreenReaderAccessibilityService.directModeEnabled.value
+        val title = if (directOn) {
+            "Direct Touch Mode is ON"
+        } else {
+            getString(R.string.keep_alive_notification_title)
+        }
+        val text = if (directOn) {
+            "Real finger swipes active. Tap Turn Off below or hold 4s to exit."
+        } else {
+            getString(R.string.keep_alive_notification_text)
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.keep_alive_notification_title))
-            .setContentText(getString(R.string.keep_alive_notification_text))
+            .setContentTitle(title)
+            .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -278,6 +304,15 @@ class KeepAliveForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (directOn) {
+            val turnOffIntent = Intent(this, KeepAliveForegroundService::class.java).apply {
+                action = ACTION_TURN_OFF_DIRECT_MODE
+            }
+            val turnOffPi = PendingIntent.getService(this, DIRECT_OFF_REQUEST_CODE, turnOffIntent, piFlags)
+            builder.addAction(0, "Turn Off Direct Mode", turnOffPi)
+        }
+
+        return builder.build()
     }
 }

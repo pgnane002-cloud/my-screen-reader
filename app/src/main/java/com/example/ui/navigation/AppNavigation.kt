@@ -52,6 +52,7 @@ import com.example.ui.screens.AutomationsScreen
 import com.example.ui.screens.CameraTactileScreen
 import com.example.ui.screens.CommunityEntryScreen
 import com.example.ui.screens.DemoPhoneScreen
+import com.example.ui.screens.DirectTouchSettingsScreen
 import com.example.ui.screens.ExtensionBuilderScreen
 import com.example.ui.screens.FocusDetailScreen
 import com.example.ui.screens.GestureTestScreen
@@ -86,6 +87,7 @@ object Routes {
     const val COMMUNITY = "community"
     const val VERBOSITY = "verbosity"
     const val EXTENSION_BUILDER = "extension_builder"
+    const val DIRECT_TOUCH = "direct_touch"
 }
 
 private val secondaryRoutes = setOf(
@@ -100,7 +102,8 @@ private val secondaryRoutes = setOf(
     Routes.DEMO_PHONE,
     Routes.COMMUNITY,
     Routes.VERBOSITY,
-    Routes.EXTENSION_BUILDER
+    Routes.EXTENSION_BUILDER,
+    Routes.DIRECT_TOUCH
 )
 
 private data class NavTab(
@@ -253,7 +256,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenGestures = { navigateTab(Routes.GESTURES) },
                                     onOpenDemoPhone = { navController.navigate(Routes.DEMO_PHONE) },
                                     onOpenCommunity = { navController.navigate(Routes.COMMUNITY) },
-                                    onOpenExtensionBuilder = { navController.navigate(Routes.EXTENSION_BUILDER) }
+                                    onOpenExtensionBuilder = { navController.navigate(Routes.EXTENSION_BUILDER) },
+                                    onOpenDirectTouch = { navController.navigate(Routes.DIRECT_TOUCH) }
                                 )
                             }
                         }
@@ -314,6 +318,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                                     onOpenSoundFeedback = { navController.navigate(Routes.SOUND_FEEDBACK) },
                                     onOpenFocusDetail = { navController.navigate(Routes.FOCUS_DETAIL) },
                                     onOpenVerbosity = { navController.navigate(Routes.VERBOSITY) },
+                                    onOpenDirectTouch = { navController.navigate(Routes.DIRECT_TOUCH) },
                                     onOpenVoiceEngine = { navController.navigate(Routes.VOICE_ENGINE) },
                                     onOpenScreenOverview = { navController.navigate(Routes.SCREEN_OVERVIEW) },
                                     onOpenGestureTest = { navController.navigate(Routes.GESTURE_TEST) }
@@ -393,6 +398,14 @@ fun AppNavigation(viewModel: MainViewModel) {
                         composable(Routes.EXTENSION_BUILDER) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 ExtensionBuilderScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                        composable(Routes.DIRECT_TOUCH) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                                DirectTouchSettingsScreen(
                                     viewModel = viewModel,
                                     onBack = { navController.popBackStack() }
                                 )

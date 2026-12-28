@@ -156,8 +156,13 @@ enum class BuiltInAction(
     PREVIOUS_ITEM("prev_item", "Previous Item", "Move focus to the previous button or line", ActionCategory.NAVIGATION),
     FIRST_ITEM("first_item", "First Item", "Jump to the very top item on screen", ActionCategory.NAVIGATION),
     LAST_ITEM("last_item", "Last Item", "Jump to the very bottom item on screen", ActionCategory.NAVIGATION),
-    SCROLL_UP("scroll_up", "Scroll Up", "Move the list or page upward", ActionCategory.NAVIGATION),
-    SCROLL_DOWN("scroll_down", "Scroll Down", "Move the list or page downward", ActionCategory.NAVIGATION),
+    SCROLL_UP("scroll_up", "Accessibility Swipe Up", "Scroll the list or page upward with accessibility scroll", ActionCategory.NAVIGATION),
+    SCROLL_DOWN("scroll_down", "Accessibility Swipe Down", "Scroll the list or page downward with accessibility scroll", ActionCategory.NAVIGATION),
+    DIRECT_SWIPE_UP("direct_swipe_up", "Direct Swipe Up", "Real finger swipe upward (opens app list on Home screen)", ActionCategory.NAVIGATION),
+    DIRECT_SWIPE_DOWN("direct_swipe_down", "Direct Swipe Down", "Real finger swipe downward on the screen", ActionCategory.NAVIGATION),
+    DIRECT_SWIPE_LEFT("direct_swipe_left", "Direct Swipe Left", "Real finger swipe left (next Home page or next screen page)", ActionCategory.NAVIGATION),
+    DIRECT_SWIPE_RIGHT("direct_swipe_right", "Direct Swipe Right", "Real finger swipe right (previous Home page or previous screen page)", ActionCategory.NAVIGATION),
+    TOGGLE_DIRECT_MODE("toggle_direct_mode", "Direct Touch Mode On/Off", "Turn Direct Touch Mode on or off so swipes act like a real finger", ActionCategory.NAVIGATION),
     ACTIVATE_ITEM("activate_item", "Tap Focused Item", "Open or press the currently selected item", ActionCategory.NAVIGATION),
     LONG_PRESS_ITEM("long_press_item", "Press and Hold Item", "Open extra options on the selected item", ActionCategory.NAVIGATION),
 
@@ -256,8 +261,8 @@ object DefaultBindings {
         GestureType.SWIPE_DOWN.id to GestureBinding(GestureType.SWIPE_DOWN.id, BuiltInAction.SCROLL_DOWN.id),
         GestureType.SWIPE_UP_DOWN.id to GestureBinding(GestureType.SWIPE_UP_DOWN.id, BuiltInAction.SCREEN_OVERVIEW.id),
         GestureType.SWIPE_DOWN_UP.id to GestureBinding(GestureType.SWIPE_DOWN_UP.id, BuiltInAction.WHERE_AM_I.id),
-        GestureType.SWIPE_LEFT_RIGHT.id to GestureBinding(GestureType.SWIPE_LEFT_RIGHT.id, BuiltInAction.READ_FROM_TOP.id),
-        GestureType.SWIPE_RIGHT_LEFT.id to GestureBinding(GestureType.SWIPE_RIGHT_LEFT.id, BuiltInAction.REPEAT_LAST.id),
+        GestureType.SWIPE_LEFT_RIGHT.id to GestureBinding(GestureType.SWIPE_LEFT_RIGHT.id, BuiltInAction.DIRECT_SWIPE_RIGHT.id),
+        GestureType.SWIPE_RIGHT_LEFT.id to GestureBinding(GestureType.SWIPE_RIGHT_LEFT.id, BuiltInAction.DIRECT_SWIPE_LEFT.id),
         GestureType.TWO_FINGER_SWIPE_UP.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_UP.id, BuiltInAction.PREV_NAV_MODE.id),
         GestureType.TWO_FINGER_SWIPE_DOWN.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_DOWN.id, BuiltInAction.NEXT_NAV_MODE.id),
         GestureType.TWO_FINGER_SWIPE_LEFT.id to GestureBinding(GestureType.TWO_FINGER_SWIPE_LEFT.id, BuiltInAction.GO_BACK.id),
@@ -294,10 +299,10 @@ object DefaultBindings {
         GestureType.VOICE_COMMAND.id to GestureBinding(GestureType.VOICE_COMMAND.id, BuiltInAction.VOICE_TYPING.id)
     )
 
-    const val CURRENT_GESTURE_DEFAULTS_VERSION = 2
+    const val CURRENT_GESTURE_DEFAULTS_VERSION = 3
 
     /**
-     * Previous factory defaults for the 6 gestures updated in v2 so untouched bindings
+     * Previous factory defaults for gestures updated in v2 so untouched bindings
      * upgrade cleanly without overwriting any gesture the user explicitly customized.
      */
     fun legacyV1GestureDefaults(): Map<String, String> = mapOf(
@@ -307,6 +312,14 @@ object DefaultBindings {
         GestureType.TWO_FINGER_SWIPE_DOWN.id to BuiltInAction.READ_FROM_HERE.id,
         GestureType.THREE_FINGER_SWIPE_UP.id to BuiltInAction.OPEN_QUICK_SETTINGS.id,
         GestureType.THREE_FINGER_SWIPE_DOWN.id to BuiltInAction.GO_HOME.id
+    )
+
+    /**
+     * Previous v2 defaults for back-and-forth swipes updated in v3 to Direct Page Swipes.
+     */
+    fun legacyV2GestureDefaults(): Map<String, String> = mapOf(
+        GestureType.SWIPE_LEFT_RIGHT.id to BuiltInAction.READ_FROM_TOP.id,
+        GestureType.SWIPE_RIGHT_LEFT.id to BuiltInAction.REPEAT_LAST.id
     )
 
     fun voiceCommands(): List<VoiceCommandBinding> = listOf(
@@ -320,6 +333,7 @@ object DefaultBindings {
         VoiceCommandBinding("vc_read", "read screen", BuiltInAction.READ_FROM_TOP.id),
         VoiceCommandBinding("vc_walk", "walking mode", BuiltInAction.OPEN_OBSTACLE_GUIDE.id),
         VoiceCommandBinding("vc_book", "read book", BuiltInAction.OPEN_BOOK_READER.id),
-        VoiceCommandBinding("vc_feel", "feel objects", BuiltInAction.OPEN_TACTILE_OBJECTS.id)
+        VoiceCommandBinding("vc_feel", "feel objects", BuiltInAction.OPEN_TACTILE_OBJECTS.id),
+        VoiceCommandBinding("vc_direct_mode", "direct mode", BuiltInAction.TOGGLE_DIRECT_MODE.id)
     )
 }

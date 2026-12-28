@@ -62,10 +62,12 @@ fun HomeScreen(
     onOpenDemoPhone: () -> Unit = {},
     onOpenCommunity: () -> Unit = {},
     onOpenExtensionBuilder: () -> Unit = {},
+    onOpenDirectTouch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
+    val directOn by viewModel.directModeEnabled.collectAsStateWithLifecycle()
     val lastSpoken by viewModel.lastSpokenText.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isListening by viewModel.isListeningVoice.collectAsStateWithLifecycle()
@@ -204,6 +206,21 @@ fun HomeScreen(
                 accentColor = MaterialTheme.colorScheme.primary,
                 onClick = onOpenExtensionBuilder,
                 testTag = "home_open_extension_builder"
+            )
+        }
+
+        item {
+            AccessibleActionCard(
+                title = if (directOn) "Direct Touch Mode: ON" else "Direct Touch Mode",
+                subtitle = if (directOn) {
+                    "Real finger swipes are active. Tap to turn off or adjust 2s/4s hold settings."
+                } else {
+                    "Hold 2s for long press, 4s to turn on real finger swipes, page turns, and icon dragging."
+                },
+                icon = Icons.Rounded.TouchApp,
+                accentColor = if (directOn) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                onClick = onOpenDirectTouch,
+                testTag = "home_open_direct_touch"
             )
         }
 

@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.MyScreenReaderApp
 import com.example.core.SafeErrorHandler
+import com.example.data.model.DirectTouchSettings
 import com.example.data.model.EarconType
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureType
@@ -59,6 +60,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
         private val _lastWindowTitle = MutableStateFlow("")
         val lastWindowTitle: StateFlow<String> = _lastWindowTitle.asStateFlow()
+
+        private val _directModeEnabled = MutableStateFlow(false)
+        val directModeEnabled: StateFlow<Boolean> = _directModeEnabled.asStateFlow()
     }
 
     private var focusedIndex: Int = -1
@@ -85,7 +89,16 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var currentVerbositySettings: VerbositySettings = VerbositySettings()
 
     @Volatile
+    private var currentDirectTouchSettings: DirectTouchSettings = DirectTouchSettings()
+
+    @Volatile
     private var practiceBypassActive: Boolean = false
+
+    private var directTouchOverlayManager: DirectTouchOverlayManager? = null
+    private var lastDirectFingerKey: String = ""
+    private var lastDirectFingerSpokenAtMs: Long = 0L
+    private var lastDirectChangeSpokenAtMs: Long = 0L
+    private var lastDirectChangeText: String = ""
 
     private val app: MyScreenReaderApp?
         get() = application as? MyScreenReaderApp
@@ -99,6 +112,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             KeepAliveForegroundService.start(this)
             app?.container?.let { container ->
                 currentFocusSettings = container.currentFocusSettings.value
+                currentVerbositySettings = container.currentVerbositySettings.value
+                currentDirectTouchSettings = container.currentDirectTouchSettings.value
+                initDirectTouchOverlay(container.hapticAudioEngine)
                 applyExploreByTouchFlag(container.currentSpeechSettings.value.exploreByTouchEnabled)
                 runCatching { container.sensorGestureDetector.start() }
                 runCatching { container.earconSoundEngine.play(EarconType.WINDOW_OPENED) }
@@ -157,6 +173,11 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                 val restoreExplore = app?.container?.currentSpeechSettings?.value?.exploreByTouchEnabled ?: true
                 applyExploreByTouchFlag(restoreExplore)
             }
+            directTouchOverlayManager?.updateState(
+                directModeOn = _directModeEnabled.value,
+                newSettings = currentDirectTouchSettings,
+                practiceBypass = active
+            )
         } catch (t: Throwable) {
             SafeErrorHandler.reportError(this, "practice raw touch mode", t, speak = false)
         }
@@ -198,9 +219,177 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun applyDirectTouchSettings(settings: DirectTouchSettings) {
+        runCatching {
+            currentDirectTouchSettings = settings.normalized()
+            directTouchOverlayManager?.updateState(
+                directModeOn = _directModeEnabled.value,
+                newSettings = currentDirectTouchSettings,
+                practiceBypass = practiceBypassActive
+            )
+        }
+    }
+
+    fun toggleDirectMode(speakFeedback: Boolean = true): Boolean {
+        val next = !_directModeEnabled.value
+        setDirectModeEnabled(next, speakFeedback)
+        return next
+    }
+
+    fun setDirectModeEnabled(enabled: Boolean, speakFeedback: Boolean = true) {
+        try {
+            _directModeEnabled.value = enabled
+            lastDirectFingerKey = ""
+            lastDirectChangeText = ""
+            directTouchOverlayManager?.updateState(
+                directModeOn = enabled,
+                newSettings = currentDirectTouchSettings,
+                practiceBypass = practiceBypassActive
+            )
+            KeepAliveForegroundService.refreshNotification(this)
+            if (speakFeedback) {
+                app?.container?.earconSoundEngine?.play(
+                    if (enabled) EarconType.ACTIVATE else EarconType.BACK_HOME
+                )
+                app?.container?.ttsManager?.speak(
+                    if (enabled) "Direct mode on" else "Direct mode off",
+                    flushQueue = true
+                )
+            }
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "direct mode toggle", t, "Sorry, could not switch Direct mode.")
+        }
+    }
+
+    fun performDirectSwipe(
+        direction: DirectSwipeDirection,
+        motion: ScrollMotionSample? = null
+    ): Boolean {
+        return try {
+            val metrics = resources.displayMetrics
+            val spec = DirectTouchPathPlanner.buildDirectionalSwipe(
+                screenWidthPx = metrics.widthPixels.toFloat(),
+                screenHeightPx = metrics.heightPixels.toFloat(),
+                direction = direction,
+                motion = motion
+            )
+            directTouchOverlayManager?.temporarilySetPassThrough(true, safetyRestoreMs = spec.durationMs + 700L)
+            dispatchDirectGestureSpec(spec) {
+                directTouchOverlayManager?.temporarilySetPassThrough(false)
+            }
+            true
+        } catch (t: Throwable) {
+            SafeErrorHandler.reportError(this, "direct swipe", t, "Sorry, direct swipe failed.")
+            false
+        }
+    }
+
+    private fun dispatchDirectGestureSpec(spec: DirectGestureSpec, onDone: () -> Unit) {
+        try {
+            if (spec.points.isEmpty()) {
+                onDone()
+                return
+            }
+            val path = Path().apply {
+                val first = spec.points.first()
+                moveTo(first.x.coerceAtLeast(1f), first.y.coerceAtLeast(1f))
+                for (i in 1 until spec.points.size) {
+                    val pt = spec.points[i]
+                    lineTo(pt.x.coerceAtLeast(1f), pt.y.coerceAtLeast(1f))
+                }
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, spec.durationMs.coerceIn(40L, 4000L))
+            val desc = GestureDescription.Builder().addStroke(stroke).build()
+            val accepted = dispatchGesture(desc, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    onDone()
+                    if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
+                        serviceScope.launch {
+                            delay(240L)
+                            refreshScreenOverviewStops()
+                        }
+                    }
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onDone()
+                }
+            }, null)
+            if (!accepted) {
+                onDone()
+            }
+        } catch (t: Throwable) {
+            onDone()
+            SafeErrorHandler.reportError(this, "direct gesture", t, speak = false)
+        }
+    }
+
+    private fun initDirectTouchOverlay(hapticEngine: com.example.core.HapticAudioEngine) {
+        directTouchOverlayManager?.destroy()
+        directTouchOverlayManager = DirectTouchOverlayManager(
+            service = this,
+            hapticAudioEngine = hapticEngine,
+            onToggleDirectMode = { toggleDirectMode(speakFeedback = true) },
+            onReplayDirectGesture = { spec, done -> dispatchDirectGestureSpec(spec, done) },
+            onFingerAtPoint = { rawX, rawY -> announceItemUnderPoint(rawX, rawY) },
+            onHandleShortTap = {
+                val msg = if (_directModeEnabled.value) {
+                    "Direct mode is on. Hold 2 seconds for long press, or hold 4 seconds to turn direct mode off."
+                } else {
+                    "Hold 2 seconds for long press, or hold 4 seconds to turn direct mode on."
+                }
+                app?.container?.ttsManager?.speak(msg, flushQueue = true)
+            },
+            onHandleLongPress = {
+                app?.container?.ttsManager?.speak("Long press only. Direct mode unchanged.", flushQueue = true)
+                longPressFocused()
+            }
+        ).also { mgr ->
+            mgr.updateState(
+                directModeOn = _directModeEnabled.value,
+                newSettings = currentDirectTouchSettings,
+                practiceBypass = practiceBypassActive
+            )
+        }
+    }
+
+    private fun announceItemUnderPoint(rawX: Float, rawY: Float) {
+        val now = System.currentTimeMillis()
+        if (now - lastDirectFingerSpokenAtMs < 240L) return
+        val stops = if (cachedStops.isNotEmpty()) cachedStops else rebuildStops()
+        if (stops.isEmpty()) return
+        val candidates = stops.map { stop ->
+            NodeBoundsCandidate(
+                left = stop.bounds.left,
+                top = stop.bounds.top,
+                right = stop.bounds.right,
+                bottom = stop.bounds.bottom,
+                isInteractive = stop.isButton || stop.isLink || stop.isControl || stop.isEditable
+            )
+        }
+        val idx = DirectTouchPathPlanner.selectBestNodeIndex(candidates, rawX, rawY)
+        if (idx !in stops.indices) return
+        val stop = stops[idx]
+        val key = "${stop.bounds.toShortString()}|${stop.label}"
+        if (key == lastDirectFingerKey && (now - lastDirectFingerSpokenAtMs) < 1200L) return
+        lastDirectFingerKey = key
+        lastDirectFingerSpokenAtMs = now
+        lastFocusedNode = stop.node
+        lastFocusedStop = stop
+        lastFocusedBounds = Rect(stop.bounds)
+        lastFocusedText = stop.label
+        app?.container?.ttsManager?.speak(
+            stop.spokenText.ifBlank { stop.label },
+            flushQueue = true,
+            recordAsLast = true
+        )
+    }
+
     override fun onDestroy() {
         try {
             val stillEnabled = KeepAliveForegroundService.isAccessibilityServiceEnabled(this)
+            directTouchOverlayManager?.destroy()
+            directTouchOverlayManager = null
+            _directModeEnabled.value = false
             activeScrollJob?.cancel()
             serviceScope.cancel()
             _activeService.value = null
@@ -392,6 +581,28 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                 val msg = event.text.joinToString(" ").trim()
                 if (msg.isNotBlank()) {
                     container.ttsManager.speak(msg, flushQueue = false)
+                }
+            }
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastDirectChangeSpokenAtMs > 650L) {
+                        val candidateText = event.text.joinToString(" ").trim()
+                            .ifBlank { event.contentDescription?.toString()?.trim().orEmpty() }
+                            .ifBlank {
+                                if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.itemCount > 0 && event.fromIndex >= 0) {
+                                    "Moved to item ${event.fromIndex + 1} of ${event.itemCount}"
+                                } else {
+                                    ""
+                                }
+                            }
+                        if (candidateText.isNotBlank() && candidateText != lastDirectChangeText) {
+                            lastDirectChangeText = candidateText
+                            lastDirectChangeSpokenAtMs = now
+                            container.ttsManager.speak(candidateText, flushQueue = false)
+                        }
+                    }
                 }
             }
             else -> Unit

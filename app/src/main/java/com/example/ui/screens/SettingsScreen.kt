@@ -66,6 +66,7 @@ fun SettingsScreen(
     onOpenSoundFeedback: () -> Unit,
     onOpenFocusDetail: () -> Unit,
     onOpenVerbosity: () -> Unit = {},
+    onOpenDirectTouch: () -> Unit = {},
     onOpenVoiceEngine: () -> Unit,
     onOpenScreenOverview: () -> Unit,
     onOpenGestureTest: () -> Unit,
@@ -143,6 +144,16 @@ fun SettingsScreen(
                 accentColor = MaterialTheme.colorScheme.primary,
                 onClick = onOpenVerbosity,
                 testTag = "settings_open_verbosity"
+            )
+        }
+        item {
+            AccessibleActionCard(
+                title = "Direct Touch Mode",
+                subtitle = "2s/4s hold vibrations, real finger swipes, page turns, and icon dragging settings.",
+                icon = Icons.Rounded.TouchApp,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                onClick = onOpenDirectTouch,
+                testTag = "settings_open_direct_touch"
             )
         }
         item {

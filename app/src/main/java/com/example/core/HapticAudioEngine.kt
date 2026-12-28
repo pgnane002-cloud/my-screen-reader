@@ -239,6 +239,53 @@ class HapticAudioEngine(context: Context) {
         vibratePattern(longArrayOf(0, 35, 30, 55))
     }
 
+    fun playDirectModeFirstVibration(settings: com.example.data.model.DirectTouchSettings) {
+        if (!settings.firstVibrationEnabled) return
+        val safe = settings.normalized()
+        vibrateOneShotIgnoreMaster(safe.firstVibrationDurationMs, safe.firstVibrationStrength)
+    }
+
+    fun playDirectModeSecondVibration(settings: com.example.data.model.DirectTouchSettings) {
+        if (!settings.secondVibrationEnabled) return
+        val safe = settings.normalized()
+        if (safe.secondVibrationDoublePulse) {
+            val d = safe.secondVibrationDurationMs
+            vibratePatternIgnoreMaster(
+                longArrayOf(0, d, 75L, d),
+                intArrayOf(0, safe.secondVibrationStrength, 0, safe.secondVibrationStrength)
+            )
+        } else {
+            vibrateOneShotIgnoreMaster(safe.secondVibrationDurationMs, safe.secondVibrationStrength)
+        }
+    }
+
+    private fun vibrateOneShotIgnoreMaster(durationMs: Long, amplitude: Int) {
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val safeAmp = if (v.hasAmplitudeControl()) amplitude.coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
+            v.vibrate(VibrationEffect.createOneShot(durationMs, safeAmp))
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(durationMs)
+        }
+    }
+
+    private fun vibratePatternIgnoreMaster(pattern: LongArray, amplitudes: IntArray) {
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (v.hasAmplitudeControl() && amplitudes.size == pattern.size) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, amplitudes, -1))
+            } else {
+                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(pattern, -1)
+        }
+    }
+
     fun vibrateOneShot(durationMs: Long, amplitude: Int = VibrationEffect.DEFAULT_AMPLITUDE) {
         if (!hapticsEnabled) return
         val v = vibrator ?: return

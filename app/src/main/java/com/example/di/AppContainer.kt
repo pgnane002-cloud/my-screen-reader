@@ -16,6 +16,7 @@ import com.example.data.model.AutomationRoutine
 import com.example.data.model.BuiltInAction
 import com.example.data.model.CustomExtension
 import com.example.data.model.DefaultBindings
+import com.example.data.model.DirectTouchSettings
 import com.example.data.model.EarconType
 import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
@@ -79,6 +80,9 @@ class AppContainer(context: Context) {
 
     private val _currentVerbositySettings = MutableStateFlow(VerbositySettings())
     val currentVerbositySettings: StateFlow<VerbositySettings> = _currentVerbositySettings.asStateFlow()
+
+    private val _currentDirectTouchSettings = MutableStateFlow(DirectTouchSettings())
+    val currentDirectTouchSettings: StateFlow<DirectTouchSettings> = _currentDirectTouchSettings.asStateFlow()
 
     private val _currentExtensions = MutableStateFlow<List<CustomExtension>>(emptyList())
     val currentExtensions: StateFlow<List<CustomExtension>> = _currentExtensions.asStateFlow()
@@ -229,6 +233,12 @@ class AppContainer(context: Context) {
                 _currentVerbositySettings.value = verbosity
                 ttsManager.currentVerbositySettings = verbosity
                 ScreenReaderAccessibilityService.activeService.value?.applyVerbositySettings(verbosity)
+            }
+        }
+        appScope.launch {
+            preferencesRepository.directTouchSettings.collect { dt ->
+                _currentDirectTouchSettings.value = dt
+                ScreenReaderAccessibilityService.activeService.value?.applyDirectTouchSettings(dt)
             }
         }
         appScope.launch {

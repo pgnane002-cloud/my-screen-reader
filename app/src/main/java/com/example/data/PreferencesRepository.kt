@@ -12,6 +12,7 @@ import com.example.data.model.AutomationRoutine
 import com.example.data.model.CustomExtension
 import com.example.data.model.CustomSoundScheme
 import com.example.data.model.DefaultBindings
+import com.example.data.model.DirectTouchSettings
 import com.example.data.model.ExtensionApiKeys
 import com.example.data.model.FocusSettings
 import com.example.data.model.GestureBinding
@@ -41,6 +42,7 @@ class PreferencesRepository(private val context: Context) {
     private val soundSettingsAdapter = moshi.adapter(SoundFeedbackSettings::class.java)
     private val focusSettingsAdapter = moshi.adapter(FocusSettings::class.java)
     private val verbositySettingsAdapter = moshi.adapter(VerbositySettings::class.java)
+    private val directTouchSettingsAdapter = moshi.adapter(DirectTouchSettings::class.java)
     private val extensionApiKeysAdapter = moshi.adapter(ExtensionApiKeys::class.java)
     private val schemeAdapter = moshi.adapter(CustomSoundScheme::class.java).indent("  ")
     private val gestureListType = Types.newParameterizedType(List::class.java, GestureBinding::class.java)
@@ -58,6 +60,7 @@ class PreferencesRepository(private val context: Context) {
         val SOUND_FEEDBACK = stringPreferencesKey("sound_feedback_settings_json")
         val FOCUS_SETTINGS = stringPreferencesKey("focus_settings_json")
         val VERBOSITY_SETTINGS = stringPreferencesKey("verbosity_settings_json")
+        val DIRECT_TOUCH_SETTINGS = stringPreferencesKey("direct_touch_settings_json")
         val EXTENSIONS = stringPreferencesKey("custom_extensions_json")
         val EXTENSION_API_KEYS = stringPreferencesKey("extension_api_keys_json")
         val GESTURE_BINDINGS = stringPreferencesKey("gesture_bindings_json")
@@ -103,6 +106,15 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    val directTouchSettings: Flow<DirectTouchSettings> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.DIRECT_TOUCH_SETTINGS]
+        if (raw.isNullOrBlank()) {
+            DirectTouchSettings()
+        } else {
+            (runCatching { directTouchSettingsAdapter.fromJson(raw) }.getOrNull() ?: DirectTouchSettings()).normalized()
+        }
+    }
+
     val extensions: Flow<List<CustomExtension>> = context.dataStore.data.map { prefs ->
         val raw = prefs[Keys.EXTENSIONS]
         if (raw.isNullOrBlank()) {
@@ -136,15 +148,16 @@ class PreferencesRepository(private val context: Context) {
         if (rawJson.isNullOrBlank()) return merged
 
         val legacyV1 = DefaultBindings.legacyV1GestureDefaults()
+        val legacyV2 = DefaultBindings.legacyV2GestureDefaults()
         val parsed = runCatching { gestureListAdapter.fromJson(rawJson) }.getOrNull() ?: return merged
         for (binding in parsed) {
-            val isUntouchedV1Default = savedVersion < DefaultBindings.CURRENT_GESTURE_DEFAULTS_VERSION &&
-                binding.gestureId !in customizedIds &&
+            val isUntouched = binding.gestureId !in customizedIds &&
                 !binding.isCustomRoutine &&
                 binding.targetLabel.isBlank() &&
-                binding.targetValue.isBlank() &&
-                legacyV1[binding.gestureId] == binding.actionId
-            if (!isUntouchedV1Default) {
+                binding.targetValue.isBlank()
+            val isUntouchedV1Default = savedVersion < 2 && isUntouched && legacyV1[binding.gestureId] == binding.actionId
+            val isUntouchedV2Default = savedVersion < 3 && isUntouched && legacyV2[binding.gestureId] == binding.actionId
+            if (!isUntouchedV1Default && !isUntouchedV2Default) {
                 merged[binding.gestureId] = binding
             }
         }
@@ -303,6 +316,12 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveDirectTouchSettings(settings: DirectTouchSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DIRECT_TOUCH_SETTINGS] = directTouchSettingsAdapter.toJson(settings.normalized())
+        }
+    }
+
     suspend fun saveExtensionApiKeys(keys: ExtensionApiKeys) {
         context.dataStore.edit { prefs ->
             prefs[Keys.EXTENSION_API_KEYS] = extensionApiKeysAdapter.toJson(keys)
@@ -333,6 +352,7 @@ class PreferencesRepository(private val context: Context) {
             soundFeedbackSettings = soundFeedbackSettings.first(),
             focusSettings = focusSettings.first(),
             verbositySettings = verbositySettings.first(),
+            directTouchSettings = directTouchSettings.first(),
             gestureBindings = gestureBindings.first().values.toList(),
             voiceCommands = voiceCommands.first(),
             routines = routines.first(),
@@ -350,6 +370,7 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.SOUND_FEEDBACK] = soundSettingsAdapter.toJson(parsed.soundFeedbackSettings)
                 prefs[Keys.FOCUS_SETTINGS] = focusSettingsAdapter.toJson(parsed.focusSettings)
                 prefs[Keys.VERBOSITY_SETTINGS] = verbositySettingsAdapter.toJson(parsed.verbositySettings)
+                prefs[Keys.DIRECT_TOUCH_SETTINGS] = directTouchSettingsAdapter.toJson(parsed.directTouchSettings.normalized())
                 if (parsed.gestureBindings.isNotEmpty()) {
                     val merged = DefaultBindings.gestures().toMutableMap()
                     parsed.gestureBindings.forEach { merged[it.gestureId] = it }

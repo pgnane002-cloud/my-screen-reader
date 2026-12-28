@@ -23,6 +23,7 @@ import com.example.data.model.StepKind
 import com.example.data.model.TouchRecordAction
 import com.example.extensions.ExtensionExecutor
 import com.example.extensions.ExtensionStepResult
+import com.example.service.DirectSwipeDirection
 import com.example.service.ScreenReaderAccessibilityService
 import com.example.service.ScrollMotionSample
 import kotlinx.coroutines.delay
@@ -95,6 +96,11 @@ class AccessibilityActionExecutor(
             BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
             BuiltInAction.SCROLL_UP -> requireService(service, null) { it.scrollScreen(false, scrollMotion) }
             BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.scrollScreen(true, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_UP -> requireService(service, "Direct swipe up") { it.performDirectSwipe(DirectSwipeDirection.UP, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_DOWN -> requireService(service, "Direct swipe down") { it.performDirectSwipe(DirectSwipeDirection.DOWN, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_LEFT -> requireService(service, "Direct swipe left") { it.performDirectSwipe(DirectSwipeDirection.LEFT, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_RIGHT -> requireService(service, "Direct swipe right") { it.performDirectSwipe(DirectSwipeDirection.RIGHT, scrollMotion) }
+            BuiltInAction.TOGGLE_DIRECT_MODE -> requireService(service, null) { it.toggleDirectMode(speakFeedback = true) }
             BuiltInAction.ACTIVATE_ITEM -> requireService(service, null) { it.activateFocused() }
             BuiltInAction.LONG_PRESS_ITEM -> requireService(service, null) { it.longPressFocused() }
 
