@@ -327,12 +327,20 @@ class AppContainer(context: Context) {
     fun reportRecognizedTestGesture(gestureType: GestureType, detailSuffix: String = "") {
         val binding = resolveEffectiveBinding(gestureType)
         val assigned = formatBindingLabel(binding)
+        val diagnosticSpeech = com.example.service.ScrollExecutionDiagnostic(
+            gestureName = gestureType.displayName,
+            methodUsed = com.example.service.ScrollMethod.PRACTICE_PAD,
+            outcome = com.example.service.DispatchOutcome.COMPLETED,
+            screenChanged = false,
+            isDirectSwipe = false
+        ).toDiagnosticSpeech()
         val spoken = if (assigned == "no action assigned") {
-            "Detected: ${gestureType.displayName}, no action assigned"
+            "$diagnosticSpeech No action assigned."
         } else {
-            "Detected: ${gestureType.displayName}, assigned to: $assigned"
+            "$diagnosticSpeech Assigned to: $assigned."
         }
-        val detail = if (detailSuffix.isNotBlank()) "Assigned to: $assigned • $detailSuffix" else "Assigned to: $assigned"
+        val baseDetail = "Assigned to: $assigned • Method: practice raw touch • Status: completed • Screen changed: No"
+        val detail = if (detailSuffix.isNotBlank()) "$baseDetail • $detailSuffix" else baseDetail
         _lastTestGestureReport.value = TestGestureReport(
             headline = gestureType.displayName,
             detail = detail,

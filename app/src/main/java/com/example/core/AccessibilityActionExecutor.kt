@@ -96,10 +96,10 @@ class AccessibilityActionExecutor(
             BuiltInAction.LAST_ITEM -> requireService(service, null) { it.moveFocusLast() }
             BuiltInAction.SCROLL_UP -> requireService(service, null) { it.performControlAAction(forward = false, motionSample = scrollMotion) }
             BuiltInAction.SCROLL_DOWN -> requireService(service, null) { it.performControlAAction(forward = true, motionSample = scrollMotion) }
-            BuiltInAction.DIRECT_SWIPE_UP -> requireService(service, "Direct swipe up") { it.performDirectSwipe(DirectSwipeDirection.UP, scrollMotion) }
-            BuiltInAction.DIRECT_SWIPE_DOWN -> requireService(service, "Direct swipe down") { it.performDirectSwipe(DirectSwipeDirection.DOWN, scrollMotion) }
-            BuiltInAction.DIRECT_SWIPE_LEFT -> requireService(service, "Direct swipe left") { it.performDirectSwipe(DirectSwipeDirection.LEFT, scrollMotion) }
-            BuiltInAction.DIRECT_SWIPE_RIGHT -> requireService(service, "Direct swipe right") { it.performDirectSwipe(DirectSwipeDirection.RIGHT, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_UP -> requireService(service, null) { it.performDirectSwipe(DirectSwipeDirection.UP, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_DOWN -> requireService(service, null) { it.performDirectSwipe(DirectSwipeDirection.DOWN, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_LEFT -> requireService(service, null) { it.performDirectSwipe(DirectSwipeDirection.LEFT, scrollMotion) }
+            BuiltInAction.DIRECT_SWIPE_RIGHT -> requireService(service, null) { it.performDirectSwipe(DirectSwipeDirection.RIGHT, scrollMotion) }
             BuiltInAction.TOGGLE_DIRECT_MODE -> requireService(service, null) { it.toggleDirectMode(speakFeedback = true) }
             BuiltInAction.ACTIVATE_ITEM -> requireService(service, null) { it.activateFocused() }
             BuiltInAction.LONG_PRESS_ITEM -> requireService(service, null) { it.longPressFocused() }

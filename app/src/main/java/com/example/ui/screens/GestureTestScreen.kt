@@ -14,14 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GestureSensitivity
 import com.example.data.model.GestureType
+import com.example.service.DirectSwipeDirection
 import com.example.service.ProportionalScrollCalculator
 import com.example.ui.MainViewModel
 import com.example.ui.theme.StatusActiveGreen
@@ -84,6 +91,7 @@ fun GestureTestScreen(
     val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
     val report by viewModel.lastTestGestureReport.collectAsStateWithLifecycle()
+    val scrollDiag by viewModel.lastScrollDiagnostic.collectAsStateWithLifecycle()
     val settings by viewModel.speechSettings.collectAsStateWithLifecycle()
     val sensitivity = GestureSensitivity.fromId(settings.gestureSensitivityId)
 
@@ -92,6 +100,8 @@ fun GestureTestScreen(
     var drawVersion by remember { mutableIntStateOf(0) }
     var liveDragInfo by remember { mutableStateOf("") }
     var introSpoken by remember { mutableStateOf(false) }
+    var showScrollTestArea by remember { mutableStateOf(false) }
+    var showHorizontalPager by remember { mutableStateOf(false) }
     val activeTrails = remember { mutableStateMapOf<Long, MutableList<Offset>>() }
     val pendingTapRef = remember { AtomicReference<Job?>(null) }
 
@@ -266,6 +276,178 @@ fun GestureTestScreen(
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+        }
+
+        // Live Real Scroll Diagnostic strip (checks gesture, method, completed/cancelled, screen changed)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = scrollDiag?.let {
+                            "Last scroll: ${it.gestureName} • ${it.toShortCardDetail()}"
+                        } ?: "Real Scroll Check: test list or page scrolling with spoken diagnostic.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scroll_diagnostic_summary")
+                    )
+                    if (scrollDiag != null) {
+                        IconButton(
+                            onClick = { viewModel.speak(scrollDiag!!.toDiagnosticSpeech()) },
+                            modifier = Modifier.testTag("scroll_diagnostic_repeat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VolumeUp,
+                                contentDescription = "Speak last scroll diagnostic"
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val needsComposeWait = !showScrollTestArea || showHorizontalPager
+                            showScrollTestArea = true
+                            showHorizontalPager = false
+                            if (needsComposeWait) {
+                                scope.launch {
+                                    delay(180L)
+                                    viewModel.runScrollDiagnosticTest(forward = true)
+                                }
+                            } else {
+                                viewModel.runScrollDiagnosticTest(forward = true)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("test_scroll_down_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Scroll Down", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val needsComposeWait = !showScrollTestArea || showHorizontalPager
+                            showScrollTestArea = true
+                            showHorizontalPager = false
+                            if (needsComposeWait) {
+                                scope.launch {
+                                    delay(180L)
+                                    viewModel.runScrollDiagnosticTest(forward = false)
+                                }
+                            } else {
+                                viewModel.runScrollDiagnosticTest(forward = false)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("test_scroll_up_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Scroll Up", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val needsComposeWait = !showScrollTestArea || !showHorizontalPager
+                            showScrollTestArea = true
+                            showHorizontalPager = true
+                            if (needsComposeWait) {
+                                scope.launch {
+                                    delay(180L)
+                                    viewModel.runPageScrollDiagnosticTest(DirectSwipeDirection.LEFT)
+                                }
+                            } else {
+                                viewModel.runPageScrollDiagnosticTest(DirectSwipeDirection.LEFT)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("test_page_scroll_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Page Left", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (showScrollTestArea) {
+                    val rows = remember { (1..18).map { "Test item $it — scroll check row" } }
+                    val pages = remember { (1..4).map { "Test page $it of 4 — sideways page check" } }
+                    if (showHorizontalPager) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .testTag("diagnostic_page_row"),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(pages) { pageLabel ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillParentMaxWidth(0.92f)
+                                        .height(64.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = pageLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(112.dp)
+                                .testTag("diagnostic_scroll_list"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(rows) { rowLabel ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = rowLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

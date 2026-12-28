@@ -13,9 +13,12 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.atomic.AtomicBoolean
 import com.example.MyScreenReaderApp
 import com.example.core.SafeErrorHandler
 import com.example.data.model.DirectTouchSettings
@@ -71,6 +74,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
         private val _visionReadActive = MutableStateFlow(false)
         val visionReadActive: StateFlow<Boolean> = _visionReadActive.asStateFlow()
+
+        private val _lastScrollDiagnostic = MutableStateFlow<ScrollExecutionDiagnostic?>(null)
+        val lastScrollDiagnostic: StateFlow<ScrollExecutionDiagnostic?> = _lastScrollDiagnostic.asStateFlow()
     }
 
     private var focusedIndex: Int = -1
@@ -117,6 +123,12 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastDirectFingerSpokenAtMs: Long = 0L
     private var lastDirectChangeSpokenAtMs: Long = 0L
     private var lastDirectChangeText: String = ""
+
+    @Volatile
+    private var lastScrollEventAtMs: Long = 0L
+    @Volatile
+    private var lastScrollEventSeq: Long = 0L
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val app: MyScreenReaderApp?
         get() = application as? MyScreenReaderApp
@@ -319,63 +331,244 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun performDirectSwipe(
-        direction: DirectSwipeDirection,
-        motion: ScrollMotionSample? = null
-    ): Boolean {
-        return try {
-            val metrics = resources.displayMetrics
-            val spec = DirectTouchPathPlanner.buildDirectionalSwipe(
-                screenWidthPx = metrics.widthPixels.toFloat(),
-                screenHeightPx = metrics.heightPixels.toFloat(),
-                direction = direction,
-                motion = motion
-            )
-            directTouchOverlayManager?.temporarilySetPassThrough(true, safetyRestoreMs = spec.durationMs + 700L)
-            dispatchDirectGestureSpec(spec) {
-                directTouchOverlayManager?.temporarilySetPassThrough(false)
-            }
-            true
-        } catch (t: Throwable) {
-            SafeErrorHandler.reportError(this, "direct swipe", t, "Sorry, direct swipe failed.")
-            false
-        }
+    private fun isPerformGesturesCapable(): Boolean {
+        val info = serviceInfo ?: return false
+        return (info.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
     }
 
-    private fun dispatchDirectGestureSpec(spec: DirectGestureSpec, onDone: () -> Unit) {
+    fun performDirectSwipe(
+        direction: DirectSwipeDirection,
+        motion: ScrollMotionSample? = null,
+        speakFullDiagnostic: Boolean = false
+    ): Boolean {
+        if (activeScrollJob?.isActive == true && !speakFullDiagnostic) {
+            return false
+        }
+        val gestureName = "Direct Swipe ${direction.displayName}"
+        val dirWord = direction.displayName.lowercase()
+        activeScrollJob = serviceScope.launch {
+            try {
+                if (!isPerformGesturesCapable()) {
+                    val diag = ScrollExecutionDiagnostic(
+                        gestureName = gestureName,
+                        methodUsed = ScrollMethod.DIRECT_SWIPE,
+                        outcome = DispatchOutcome.UNAVAILABLE,
+                        reason = "gesture permission is off in Accessibility Settings",
+                        screenChanged = false,
+                        isDirectSwipe = true,
+                        directionLabel = dirWord
+                    )
+                    _lastScrollDiagnostic.value = diag
+                    app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+                    app?.container?.ttsManager?.speak(
+                        if (speakFullDiagnostic) diag.toDiagnosticSpeech()
+                        else ScrollDiagnosticFormatter.formatScrollOutcomeSpeech(diag),
+                        flushQueue = true
+                    )
+                    return@launch
+                }
+
+                val beforeStops = rebuildStops()
+                val beforeKeys = beforeStops.map { stopIdentityKey(it) }.toSet()
+                val beforePositionsY = beforeStops.associate { stopIdentityKey(it) to it.bounds.top }
+                val beforePositionsX = beforeStops.associate { stopIdentityKey(it) to it.bounds.left }
+                val beforeTitle = _lastWindowTitle.value
+                val beforeScrollSeq = lastScrollEventSeq
+
+                val metrics = resources.displayMetrics
+                val spec = DirectTouchPathPlanner.buildDirectionalSwipe(
+                    screenWidthPx = metrics.widthPixels.toFloat(),
+                    screenHeightPx = metrics.heightPixels.toFloat(),
+                    direction = direction,
+                    motion = motion
+                )
+                directTouchOverlayManager?.temporarilySetPassThrough(true, safetyRestoreMs = spec.durationMs + 900L)
+                val primaryResult = try {
+                    dispatchDirectGestureSpecWithResult(spec)
+                } finally {
+                    directTouchOverlayManager?.temporarilySetPassThrough(false)
+                }
+
+                val screenBounds = Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+                var afterStops = beforeStops
+                var changed = false
+
+                if (primaryResult.succeeded) {
+                    afterStops = waitForScrollToSettle(beforeStops)
+                    changed = hasAnyScreenChange(
+                        beforeStops = beforeStops,
+                        afterStops = afterStops,
+                        beforeKeys = beforeKeys,
+                        beforePositionsY = beforePositionsY,
+                        beforePositionsX = beforePositionsX,
+                        beforeTitle = beforeTitle,
+                        beforeScrollSeq = beforeScrollSeq,
+                        scrollBounds = screenBounds,
+                        direction = direction
+                    )
+                }
+
+                var fallbackUsed: ScrollMethod? = null
+                var finalOutcome = primaryResult.outcome
+                var finalReason = primaryResult.reason
+                var hadScrollableNode = false
+
+                // If horizontal page swipe didn't change the screen, automatically try a scrollable pager node!
+                val isHorizontal = direction == DirectSwipeDirection.LEFT || direction == DirectSwipeDirection.RIGHT
+                if (isHorizontal && ScrollDiagnosticFormatter.shouldTryAlternateMethod(changed, alternateAvailable = true)) {
+                    val forwardPage = direction == DirectSwipeDirection.LEFT
+                    val pagerNode = findBestHorizontalScrollableNode(findCurrentNode(), forwardPage)
+                    if (pagerNode != null) {
+                        hadScrollableNode = true
+                        fallbackUsed = ScrollMethod.ACCESSIBILITY_NODE
+                        val nodeOk = performHorizontalNodeScrollAction(pagerNode, forwardPage)
+                        if (nodeOk) {
+                            afterStops = waitForScrollToSettle(beforeStops)
+                            changed = hasAnyScreenChange(
+                                beforeStops = beforeStops,
+                                afterStops = afterStops,
+                                beforeKeys = beforeKeys,
+                                beforePositionsY = beforePositionsY,
+                                beforePositionsX = beforePositionsX,
+                                beforeTitle = beforeTitle,
+                                beforeScrollSeq = beforeScrollSeq,
+                                scrollBounds = screenBounds,
+                                direction = direction
+                            )
+                            finalOutcome = DispatchOutcome.COMPLETED
+                            finalReason = ""
+                        } else if (!primaryResult.succeeded) {
+                            finalReason = primaryResult.reason.ifBlank { "page container rejected scroll action" }
+                        }
+                    }
+                } else if (!isHorizontal && ScrollDiagnosticFormatter.shouldTryAlternateMethod(changed, alternateAvailable = true)) {
+                    val forwardVert = direction == DirectSwipeDirection.UP
+                    val vertNode = findBestScrollableNode(findCurrentNode(), forwardVert)
+                    if (vertNode != null) {
+                        hadScrollableNode = true
+                        if (!primaryResult.succeeded) {
+                            fallbackUsed = ScrollMethod.ACCESSIBILITY_NODE
+                            val nodeOk = performNodeScrollAction(vertNode, forwardVert)
+                            if (nodeOk) {
+                                afterStops = waitForScrollToSettle(beforeStops)
+                                changed = hasAnyScreenChange(
+                                    beforeStops = beforeStops,
+                                    afterStops = afterStops,
+                                    beforeKeys = beforeKeys,
+                                    beforePositionsY = beforePositionsY,
+                                    beforePositionsX = beforePositionsX,
+                                    beforeTitle = beforeTitle,
+                                    beforeScrollSeq = beforeScrollSeq,
+                                    scrollBounds = screenBounds,
+                                    direction = direction
+                                )
+                                finalOutcome = DispatchOutcome.COMPLETED
+                                finalReason = ""
+                            }
+                        }
+                    }
+                }
+
+                val diag = ScrollExecutionDiagnostic(
+                    gestureName = gestureName,
+                    methodUsed = ScrollMethod.DIRECT_SWIPE,
+                    fallbackMethodUsed = fallbackUsed,
+                    outcome = finalOutcome,
+                    reason = finalReason,
+                    screenChanged = changed,
+                    isDirectSwipe = true,
+                    directionLabel = dirWord
+                )
+                _lastScrollDiagnostic.value = diag
+
+                if (changed) {
+                    app?.container?.earconSoundEngine?.play(
+                        if (direction == DirectSwipeDirection.LEFT || direction == DirectSwipeDirection.UP) {
+                            EarconType.FOCUS_NEXT
+                        } else {
+                            EarconType.FOCUS_PREV
+                        }
+                    )
+                } else {
+                    app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+                }
+                val speech = if (speakFullDiagnostic) {
+                    diag.toDiagnosticSpeech()
+                } else {
+                    ScrollDiagnosticFormatter.formatScrollOutcomeSpeech(diag, hadScrollableNode = hadScrollableNode || isHorizontal)
+                }
+                app?.container?.ttsManager?.speak(speech, flushQueue = true, delayMs = beforeSpeechDelayMs())
+            } catch (t: Throwable) {
+                val diag = ScrollExecutionDiagnostic(
+                    gestureName = gestureName,
+                    methodUsed = ScrollMethod.DIRECT_SWIPE,
+                    outcome = DispatchOutcome.CANCELLED,
+                    reason = t.message?.take(60).orEmpty().ifBlank { "unexpected error" },
+                    screenChanged = false,
+                    isDirectSwipe = true,
+                    directionLabel = dirWord
+                )
+                _lastScrollDiagnostic.value = diag
+                SafeErrorHandler.reportError(this@ScreenReaderAccessibilityService, "direct swipe", t, diag.toDiagnosticSpeech())
+            }
+        }
+        return true
+    }
+
+    private suspend fun dispatchDirectGestureSpecWithResult(spec: DirectGestureSpec): DispatchResult =
+        suspendCancellableCoroutine { cont ->
+            val resumed = AtomicBoolean(false)
+            fun finish(result: DispatchResult) {
+                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(result)
+                }
+            }
+            dispatchDirectGestureSpec(spec) { result ->
+                finish(result)
+            }
+        }
+
+    private fun dispatchDirectGestureSpec(
+        spec: DirectGestureSpec,
+        onDone: (DispatchResult) -> Unit
+    ) {
         if (spec.points.isEmpty()) {
-            onDone()
+            onDone(DispatchResult(DispatchOutcome.CANCELLED, "empty gesture path"))
+            return
+        }
+        if (!isPerformGesturesCapable()) {
+            onDone(DispatchResult(DispatchOutcome.UNAVAILABLE, "gesture permission is off in Accessibility Settings"))
             return
         }
         serviceScope.launch {
             directGestureDispatchInProgress = true
             val steppedAside = setTouchInterceptionBypassed(true)
-            val finishOnce = java.util.concurrent.atomic.AtomicBoolean(false)
-            val restoreAndFinish: () -> Unit = {
+            val finishOnce = AtomicBoolean(false)
+            val restoreAndFinish: (DispatchResult) -> Unit = { result ->
                 if (finishOnce.compareAndSet(false, true)) {
                     directGestureDispatchInProgress = false
                     if (!_directModeEnabled.value && !practiceBypassActive) {
                         setTouchInterceptionBypassed(false)
                     }
-                    onDone()
+                    onDone(result)
                 }
             }
             try {
                 // Allow InputDispatcher a brief instant to release touch exploration so the gesture feels native
                 if (steppedAside) {
-                    delay(35L)
+                    delay(45L)
                 }
 
                 // Safety guard in case system never calls GestureResultCallback
                 val safetyJob = serviceScope.launch {
-                    delay((spec.durationMs + 1100L).coerceIn(1200L, 6500L))
-                    restoreAndFinish()
+                    delay((spec.durationMs + 1400L).coerceIn(1500L, 6500L))
+                    restoreAndFinish(DispatchResult(DispatchOutcome.TIMEOUT, "system did not confirm gesture completion"))
                 }
 
                 val callback = object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         safetyJob.cancel()
-                        restoreAndFinish()
+                        restoreAndFinish(DispatchResult(DispatchOutcome.COMPLETED))
                         if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
                             serviceScope.launch {
                                 delay(240L)
@@ -385,7 +578,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         safetyJob.cancel()
-                        restoreAndFinish()
+                        restoreAndFinish(DispatchResult(DispatchOutcome.CANCELLED, "interrupted by touch or system"))
                     }
                 }
 
@@ -419,20 +612,20 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                                 false
                             )
                             val dragDesc = GestureDescription.Builder().addStroke(dragStroke).build()
-                            val acceptedDrag = dispatchGesture(dragDesc, callback, null)
+                            val acceptedDrag = dispatchGesture(dragDesc, callback, mainHandler)
                             if (!acceptedDrag) {
                                 safetyJob.cancel()
-                                restoreAndFinish()
+                                restoreAndFinish(DispatchResult(DispatchOutcome.REJECTED, "system rejected drag continuation"))
                             }
                         }
                         override fun onCancelled(gestureDescription: GestureDescription?) {
                             safetyJob.cancel()
-                            restoreAndFinish()
+                            restoreAndFinish(DispatchResult(DispatchOutcome.CANCELLED, "hold before drag was interrupted"))
                         }
-                    }, null)
+                    }, mainHandler)
                     if (!acceptedHold) {
                         safetyJob.cancel()
-                        restoreAndFinish()
+                        restoreAndFinish(DispatchResult(DispatchOutcome.REJECTED, "system rejected hold gesture"))
                     }
                 } else {
                     val path = Path().apply {
@@ -449,14 +642,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                         spec.durationMs.coerceIn(40L, 4000L)
                     )
                     val desc = GestureDescription.Builder().addStroke(stroke).build()
-                    val accepted = dispatchGesture(desc, callback, null)
+                    val accepted = dispatchGesture(desc, callback, mainHandler)
                     if (!accepted) {
                         safetyJob.cancel()
-                        restoreAndFinish()
+                        restoreAndFinish(DispatchResult(DispatchOutcome.REJECTED, "system rejected gesture dispatch"))
                     }
                 }
             } catch (t: Throwable) {
-                restoreAndFinish()
+                restoreAndFinish(DispatchResult(DispatchOutcome.CANCELLED, t.message?.take(60).orEmpty().ifBlank { "gesture dispatch error" }))
                 SafeErrorHandler.reportError(this@ScreenReaderAccessibilityService, "direct gesture", t, speak = false)
             }
         }
@@ -468,7 +661,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             service = this,
             hapticAudioEngine = hapticEngine,
             onToggleDirectMode = { toggleDirectMode(speakFeedback = true) },
-            onReplayDirectGesture = { spec, done -> dispatchDirectGestureSpec(spec, done) },
+            onReplayDirectGesture = { spec, done -> dispatchDirectGestureSpec(spec) { _ -> done() } },
             onFingerAtPoint = { rawX, rawY -> announceItemUnderPoint(rawX, rawY) },
             onHandleShortTap = {
                 val msg = if (_directModeEnabled.value) {
@@ -733,6 +926,10 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                    lastScrollEventAtMs = System.currentTimeMillis()
+                    lastScrollEventSeq += 1L
+                }
                 if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
                     val now = System.currentTimeMillis()
                     if (now - lastDirectChangeSpokenAtMs > 650L) {
@@ -1560,13 +1757,18 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun scrollScreen(forward: Boolean, motionSample: ScrollMotionSample? = null): Boolean {
+    fun scrollScreen(
+        forward: Boolean,
+        motionSample: ScrollMotionSample? = null,
+        speakFullDiagnostic: Boolean = false
+    ): Boolean {
         return scrollAndFocus(
             forward = forward,
             filterMode = null,
             preferLastNew = false,
             isAutoScroll = false,
-            motionSample = motionSample
+            motionSample = motionSample,
+            speakFullDiagnostic = speakFullDiagnostic
         )
     }
 
@@ -1575,9 +1777,10 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         filterMode: NavigationMode?,
         preferLastNew: Boolean,
         isAutoScroll: Boolean,
-        motionSample: ScrollMotionSample? = null
+        motionSample: ScrollMotionSample? = null,
+        speakFullDiagnostic: Boolean = false
     ): Boolean {
-        if (activeScrollJob?.isActive == true) {
+        if (activeScrollJob?.isActive == true && !speakFullDiagnostic) {
             return false
         }
         activeScrollJob = serviceScope.launch {
@@ -1587,14 +1790,15 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     filterMode = filterMode,
                     preferLastNew = preferLastNew,
                     isAutoScroll = isAutoScroll,
-                    motionSample = motionSample
+                    motionSample = motionSample,
+                    speakFullDiagnostic = speakFullDiagnostic
                 )
             } catch (t: Throwable) {
                 SafeErrorHandler.reportError(
                     this@ScreenReaderAccessibilityService,
                     "scrolling",
                     t,
-                    "Sorry, could not scroll this screen."
+                    "Swipe cancelled. Unexpected scrolling error."
                 )
             }
         }
@@ -1606,11 +1810,16 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         filterMode: NavigationMode?,
         preferLastNew: Boolean,
         isAutoScroll: Boolean,
-        motionSample: ScrollMotionSample? = null
+        motionSample: ScrollMotionSample? = null,
+        speakFullDiagnostic: Boolean = false
     ) {
+        val gestureName = if (forward) "Swipe Down (Scroll Down)" else "Swipe Up (Scroll Up)"
+        val dirWord = if (forward) "down" else "up"
+
         val beforeStops = rebuildStops()
         val beforeKeys = beforeStops.map { stopIdentityKey(it) }.toSet()
         val beforePositions = beforeStops.associate { stopIdentityKey(it) to it.bounds.top }
+        val beforeScrollSeq = lastScrollEventSeq
         val anchorNode = findCurrentNode()
 
         val targetNode = findBestScrollableNode(anchorNode, forward)
@@ -1625,52 +1834,140 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
         var afterStops = beforeStops
         var changed = false
+        var primaryMethod = ScrollMethod.NONE
+        var fallbackMethod: ScrollMethod? = null
+        var finalOutcome = DispatchOutcome.UNAVAILABLE
+        var finalReason = "no scroll method available"
 
-        if (!isAutoScroll) {
-            // Proportional scroll: NEVER jump a fixed full page with ACTION_SCROLL_FORWARD first.
-            // Dispatch a real drag stroke matching the finger's exact distance and speed.
-            val gestureOk = dispatchProportionalScrollSwipe(scrollBounds, forward, motionSample)
-            if (gestureOk) {
-                afterStops = waitForScrollToSettle(beforeStops)
-                changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+        val hasRealMotion = motionSample != null && motionSample.distancePx >= 8f
+
+        suspend fun runGestureAttempt(): DispatchResult {
+            if (!isPerformGesturesCapable()) {
+                return DispatchResult(
+                    DispatchOutcome.UNAVAILABLE,
+                    "gesture permission is off in Accessibility Settings"
+                )
             }
-            // Fallback to accessibility scroll action ONLY if the system rejected dispatchGesture completely
-            if (!gestureOk && targetNode != null) {
-                val performed = performNodeScrollAction(targetNode, forward)
-                if (performed) {
+            return dispatchProportionalScrollSwipeWithResult(scrollBounds, forward, motionSample)
+        }
+
+        suspend fun runNodeAttempt(): DispatchResult {
+            val node = targetNode ?: return DispatchResult(
+                DispatchOutcome.UNAVAILABLE,
+                "no scrollable list found on screen"
+            )
+            val performed = performNodeScrollAction(node, forward)
+            return if (performed) {
+                DispatchResult(DispatchOutcome.COMPLETED)
+            } else {
+                DispatchResult(
+                    DispatchOutcome.REJECTED,
+                    "list rejected accessibility scroll action"
+                )
+            }
+        }
+
+        // Choose first method honestly:
+        // - If user provided measured proportional finger motion -> try real finger drag first.
+        // - Otherwise (Android < 14, voice, test button, or auto-scroll) -> try real scrollable node action first.
+        // ALWAYS verify visible items before and after. If screen did NOT change, automatically try the OTHER method!
+        val tryDragFirst = !isAutoScroll && hasRealMotion
+
+        if (tryDragFirst) {
+            primaryMethod = ScrollMethod.GESTURE_DRAG
+            val firstRes = runGestureAttempt()
+            finalOutcome = firstRes.outcome
+            finalReason = firstRes.reason
+            if (firstRes.succeeded) {
+                afterStops = waitForScrollToSettle(beforeStops)
+                changed = hasScrollChanged(
+                    beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward, beforeScrollSeq
+                )
+            }
+            if (ScrollDiagnosticFormatter.shouldTryAlternateMethod(changed, alternateAvailable = targetNode != null)) {
+                fallbackMethod = ScrollMethod.ACCESSIBILITY_NODE
+                val secondRes = runNodeAttempt()
+                if (secondRes.succeeded) {
                     afterStops = waitForScrollToSettle(beforeStops)
-                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                    changed = hasScrollChanged(
+                        beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward, beforeScrollSeq
+                    )
+                    if (changed) {
+                        finalOutcome = DispatchOutcome.COMPLETED
+                        finalReason = ""
+                    } else if (!firstRes.succeeded) {
+                        finalOutcome = DispatchOutcome.COMPLETED
+                        finalReason = ""
+                    }
+                } else if (!firstRes.succeeded) {
+                    finalReason = "${firstRes.reason}; ${secondRes.reason}"
                 }
             }
         } else {
-            // Auto-scroll when swiping past the last/first visible item in a list
             if (targetNode != null) {
-                val performed = performNodeScrollAction(targetNode, forward)
-                if (performed) {
+                primaryMethod = ScrollMethod.ACCESSIBILITY_NODE
+                val firstRes = runNodeAttempt()
+                finalOutcome = firstRes.outcome
+                finalReason = firstRes.reason
+                if (firstRes.succeeded) {
                     afterStops = waitForScrollToSettle(beforeStops)
-                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                    changed = hasScrollChanged(
+                        beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward, beforeScrollSeq
+                    )
                 }
-            }
-            if (!changed) {
-                val gestureOk = dispatchProportionalScrollSwipe(scrollBounds, forward, motion = null)
-                if (gestureOk) {
+                if (ScrollDiagnosticFormatter.shouldTryAlternateMethod(changed, alternateAvailable = true)) {
+                    fallbackMethod = ScrollMethod.GESTURE_DRAG
+                    val secondRes = runGestureAttempt()
+                    if (secondRes.succeeded) {
+                        afterStops = waitForScrollToSettle(beforeStops)
+                        changed = hasScrollChanged(
+                            beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward, beforeScrollSeq
+                        )
+                        finalOutcome = DispatchOutcome.COMPLETED
+                        finalReason = ""
+                    } else if (!firstRes.succeeded) {
+                        finalOutcome = secondRes.outcome
+                        finalReason = "${firstRes.reason}; ${secondRes.reason}"
+                    }
+                }
+            } else {
+                primaryMethod = ScrollMethod.GESTURE_DRAG
+                val onlyRes = runGestureAttempt()
+                finalOutcome = onlyRes.outcome
+                finalReason = onlyRes.reason
+                if (onlyRes.succeeded) {
                     afterStops = waitForScrollToSettle(beforeStops)
-                    changed = hasScrollChanged(beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward)
+                    changed = hasScrollChanged(
+                        beforeStops, afterStops, beforeKeys, beforePositions, scrollBounds, forward, beforeScrollSeq
+                    )
                 }
             }
         }
 
+        val diagnostic = ScrollExecutionDiagnostic(
+            gestureName = gestureName,
+            methodUsed = primaryMethod,
+            fallbackMethodUsed = fallbackMethod,
+            outcome = finalOutcome,
+            reason = finalReason,
+            screenChanged = changed,
+            isDirectSwipe = false,
+            directionLabel = dirWord
+        )
+        _lastScrollDiagnostic.value = diagnostic
+
         if (!changed) {
             app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
             app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            val edgeMessage = when {
-                isAutoScroll && filterMode != null && filterMode != NavigationMode.DEFAULT -> {
-                    if (forward) "No more ${filterMode.pluralEmptyName}" else "No previous ${filterMode.pluralEmptyName}"
-                }
-                forward -> "End of list"
-                else -> "Start of list"
+            val honestMsg = if (speakFullDiagnostic) {
+                diagnostic.toDiagnosticSpeech()
+            } else {
+                ScrollDiagnosticFormatter.formatScrollOutcomeSpeech(
+                    diagnostic = diagnostic,
+                    hadScrollableNode = targetNode != null
+                )
             }
-            app?.container?.ttsManager?.speak(edgeMessage, flushQueue = true, delayMs = beforeSpeechDelayMs())
+            app?.container?.ttsManager?.speak(honestMsg, flushQueue = true, delayMs = beforeSpeechDelayMs())
             return
         }
 
@@ -1690,13 +1987,23 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             preferLastNew = preferLastNew
         )
 
+        if (speakFullDiagnostic) {
+            app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
+            val stopSuffix = nextStop?.let { " Stopped at ${it.label}." }.orEmpty()
+            app?.container?.ttsManager?.speak(
+                diagnostic.toDiagnosticSpeech() + stopSuffix,
+                flushQueue = true,
+                delayMs = beforeSpeechDelayMs()
+            )
+            return
+        }
+
         if (nextStop == null) {
-            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            app?.container?.earconSoundEngine?.play(EarconType.BOUNDARY)
-            val msg = if (filterMode != null && filterMode != NavigationMode.DEFAULT) {
+            app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
+            val msg = if (isAutoScroll && filterMode != null && filterMode != NavigationMode.DEFAULT) {
                 if (forward) "No more ${filterMode.pluralEmptyName}" else "No previous ${filterMode.pluralEmptyName}"
             } else {
-                if (forward) "Scrolled down" else "Scrolled up"
+                ScrollDiagnosticFormatter.formatScrollOutcomeSpeech(diagnostic, hadScrollableNode = targetNode != null)
             }
             app?.container?.ttsManager?.speak(msg, flushQueue = true, delayMs = beforeSpeechDelayMs())
             return
@@ -1707,7 +2014,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             stop = nextStop,
             boundary = false,
             directionEarcon = if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV,
-            spokenPrefix = if (isAutoScroll) null else "Stopped at"
+            spokenPrefix = if (isAutoScroll) null else "Scrolled $dirWord. Stopped at"
         )
     }
 
@@ -1762,6 +2069,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         var depth = 0
         var fallbackAncestor: AccessibilityNodeInfo? = null
         while (current != null && depth < 32) {
+            runCatching { current.refresh() }
             val isVisible = runCatching { current.isVisibleToUser }.getOrDefault(false)
             if (isVisible) {
                 val bounds = Rect().also { runCatching { current.getBoundsInScreen(it) } }
@@ -1865,11 +2173,82 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             cls.contains("webview")
     }
 
-    private suspend fun dispatchProportionalScrollSwipe(
+    private fun findBestHorizontalScrollableNode(
+        anchorNode: AccessibilityNodeInfo?,
+        forward: Boolean
+    ): AccessibilityNodeInfo? {
+        var current = anchorNode
+        var depth = 0
+        while (current != null && depth < 32) {
+            runCatching { current.refresh() }
+            if (runCatching { current.isVisibleToUser }.getOrDefault(false)) {
+                val cls = current.className?.toString()?.lowercase().orEmpty()
+                val looksHorizontal = cls.contains("viewpager") || cls.contains("horizontalscrollview") ||
+                    cls.contains("carousel") || (current.collectionInfo?.let { it.rowCount == 1 && it.columnCount > 1 } == true)
+                if ((looksHorizontal || current.isScrollable) && supportsHorizontalScrollInDirection(current, forward)) {
+                    if (looksHorizontal) return current
+                }
+            }
+            current = runCatching { current.parent }.getOrNull()
+            depth++
+        }
+        val root = rootInActiveWindow ?: return null
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        collectHorizontalScrollableCandidates(root, forward, 0, found)
+        return found.maxByOrNull { (_, r) -> r.width().toLong() * r.height().toLong() }?.first
+    }
+
+    private fun collectHorizontalScrollableCandidates(
+        node: AccessibilityNodeInfo?,
+        forward: Boolean,
+        depth: Int,
+        out: MutableList<Pair<AccessibilityNodeInfo, Rect>>
+    ) {
+        if (node == null || depth > 40) return
+        if (!runCatching { node.isVisibleToUser }.getOrDefault(false)) return
+        val bounds = Rect().also { runCatching { node.getBoundsInScreen(it) } }
+        val cls = node.className?.toString()?.lowercase().orEmpty()
+        val looksHorizontal = cls.contains("viewpager") || cls.contains("horizontalscrollview") ||
+            (node.collectionInfo?.let { it.rowCount == 1 && it.columnCount > 1 } == true)
+        if (looksHorizontal && bounds.width() >= 140 && bounds.height() >= 80 &&
+            (node.isScrollable || supportsHorizontalScrollInDirection(node, forward))
+        ) {
+            out.add(node to bounds)
+        }
+        for (i in 0 until node.childCount) {
+            collectHorizontalScrollableCandidates(node.getChild(i), forward, depth + 1, out)
+        }
+    }
+
+    private fun supportsHorizontalScrollInDirection(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val actions = runCatching { node.actionList }.getOrNull() ?: return false
+        val primary = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val dir = if (forward) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
+        } else {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+        }
+        return actions.any { it.id == primary || it.id == dir }
+    }
+
+    private fun performHorizontalNodeScrollAction(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val dir = if (forward) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
+        } else {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+        }
+        val primary = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (node.actionList.any { it.id == dir } && runCatching { node.performAction(dir) }.getOrDefault(false)) {
+            return true
+        }
+        return runCatching { node.performAction(primary) }.getOrDefault(false)
+    }
+
+    private suspend fun dispatchProportionalScrollSwipeWithResult(
         containerBounds: Rect,
         forward: Boolean,
         motion: ScrollMotionSample?
-    ): Boolean {
+    ): DispatchResult {
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels.toFloat().coerceAtLeast(320f)
         val screenH = metrics.heightPixels.toFloat().coerceAtLeast(480f)
@@ -1877,7 +2256,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         val left = containerBounds.left.toFloat().coerceIn(0f, screenW)
         val right = containerBounds.right.toFloat().coerceIn(0f, screenW)
         val top = containerBounds.top.toFloat().coerceIn(0f, screenH)
-        val bottom = containerBounds.bottom.toFloat().coerceIn(0f, screenH)
+        val bottom = containerBounds.bottom.toFloat().coerceAtLeast(top + 160f).coerceIn(0f, screenH)
 
         val width = (right - left).coerceAtLeast(100f)
         val height = (bottom - top).coerceAtLeast(160f)
@@ -1903,11 +2282,63 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             lineTo(x, plan.endY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, plan.durationMs)
-        return dispatchStroke(stroke)
+        directTouchOverlayManager?.temporarilySetPassThrough(true, safetyRestoreMs = plan.durationMs + 900L)
+        directGestureDispatchInProgress = true
+        val steppedAside = setTouchInterceptionBypassed(true)
+        return try {
+            if (steppedAside) delay(45L)
+            dispatchStrokeWithResult(stroke, timeoutMs = plan.durationMs + 1400L)
+        } finally {
+            directGestureDispatchInProgress = false
+            if (!_directModeEnabled.value && !practiceBypassActive) {
+                setTouchInterceptionBypassed(false)
+            }
+            directTouchOverlayManager?.temporarilySetPassThrough(false)
+        }
     }
 
     private fun stopIdentityKey(stop: FocusNodeTree.FocusStop): String {
         return "${stop.label}|${stop.roleName}"
+    }
+
+    private fun hasAnyScreenChange(
+        beforeStops: List<FocusNodeTree.FocusStop>,
+        afterStops: List<FocusNodeTree.FocusStop>,
+        beforeKeys: Set<String>,
+        beforePositionsY: Map<String, Int>,
+        beforePositionsX: Map<String, Int>,
+        beforeTitle: String,
+        beforeScrollSeq: Long,
+        scrollBounds: Rect,
+        direction: DirectSwipeDirection
+    ): Boolean {
+        if (lastScrollEventSeq != beforeScrollSeq) return true
+        if (_lastWindowTitle.value != beforeTitle && _lastWindowTitle.value.isNotBlank()) return true
+        if (direction == DirectSwipeDirection.LEFT || direction == DirectSwipeDirection.RIGHT) {
+            if (afterStops.isEmpty() && beforeStops.isEmpty()) return false
+            if (afterStops.any { stopIdentityKey(it) !in beforeKeys }) return true
+            val hShifts = afterStops.mapNotNull { stop ->
+                val oldLeft = beforePositionsX[stopIdentityKey(stop)] ?: return@mapNotNull null
+                stop.bounds.left - oldLeft
+            }
+            val meaningfulH = if (direction == DirectSwipeDirection.LEFT) {
+                hShifts.any { it <= -24 }
+            } else {
+                hShifts.any { it >= 24 }
+            }
+            if (meaningfulH) return true
+            return afterStops.size == beforeStops.size &&
+                afterStops.zip(beforeStops).any { (a, b) -> abs(a.bounds.left - b.bounds.left) >= 24 }
+        }
+        return hasScrollChanged(
+            beforeStops = beforeStops,
+            afterStops = afterStops,
+            beforeKeys = beforeKeys,
+            beforePositions = beforePositionsY,
+            scrollBounds = scrollBounds,
+            forward = direction == DirectSwipeDirection.UP,
+            beforeScrollSeq = beforeScrollSeq
+        )
     }
 
     private fun hasScrollChanged(
@@ -1916,8 +2347,10 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         beforeKeys: Set<String>,
         beforePositions: Map<String, Int>,
         scrollBounds: Rect,
-        forward: Boolean
+        forward: Boolean,
+        beforeScrollSeq: Long = lastScrollEventSeq
     ): Boolean {
+        if (lastScrollEventSeq != beforeScrollSeq) return true
         if (afterStops.isEmpty() && beforeStops.isEmpty()) return false
         val afterInArea = filterStopsInArea(afterStops, scrollBounds)
         val beforeInArea = filterStopsInArea(beforeStops, scrollBounds)
@@ -1937,14 +2370,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             stop.bounds.top - oldTop
         }
         val meaningfulShift = if (forward) {
-            shifts.any { it <= -28 }
+            shifts.any { it <= -20 }
         } else {
-            shifts.any { it >= 28 }
+            shifts.any { it >= 20 }
         }
         if (meaningfulShift) return true
         // Last fallback: any stop's bounds shifted significantly in either direction
         return pool.size == beforeInArea.size &&
-            pool.zip(beforeInArea).any { (a, b) -> abs(a.bounds.top - b.bounds.top) >= 32 }
+            pool.zip(beforeInArea).any { (a, b) -> abs(a.bounds.top - b.bounds.top) >= 24 }
     }
 
     private fun findBestFocusAfterScroll(
@@ -2134,18 +2567,57 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
-        suspendCancellableCoroutine { cont ->
-            val desc = GestureDescription.Builder().addStroke(stroke).build()
-            val dispatched = dispatchGesture(desc, object : GestureResultCallback() {
+        dispatchStrokeWithResult(stroke, timeoutMs = 2000L).succeeded
+
+    private suspend fun dispatchStrokeWithResult(
+        stroke: GestureDescription.StrokeDescription,
+        timeoutMs: Long = 2000L
+    ): DispatchResult = suspendCancellableCoroutine { cont ->
+        val resumed = AtomicBoolean(false)
+        val timeoutJob = serviceScope.launch {
+            delay(timeoutMs.coerceIn(1000L, 6500L))
+            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                cont.resume(DispatchResult(DispatchOutcome.TIMEOUT, "system did not confirm gesture completion"))
+            }
+        }
+        val desc = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = try {
+            dispatchGesture(desc, object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    cont.resume(true)
+                    timeoutJob.cancel()
+                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(DispatchResult(DispatchOutcome.COMPLETED))
+                    }
                 }
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    cont.resume(false)
+                    timeoutJob.cancel()
+                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(DispatchResult(DispatchOutcome.CANCELLED, "interrupted by touch or system"))
+                    }
                 }
-            }, null)
-            if (!dispatched) cont.resume(false)
+            }, mainHandler)
+        } catch (t: Throwable) {
+            timeoutJob.cancel()
+            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                cont.resume(
+                    DispatchResult(
+                        DispatchOutcome.CANCELLED,
+                        t.message?.take(60).orEmpty().ifBlank { "gesture dispatch error" }
+                    )
+                )
+            }
+            return@suspendCancellableCoroutine
         }
+        if (!dispatched) {
+            timeoutJob.cancel()
+            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                cont.resume(DispatchResult(DispatchOutcome.REJECTED, "system rejected gesture dispatch"))
+            }
+        }
+        cont.invokeOnCancellation {
+            timeoutJob.cancel()
+        }
+    }
 
     private fun findCurrentNode(): AccessibilityNodeInfo? {
         val cached = lastFocusedNode

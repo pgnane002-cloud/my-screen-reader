@@ -555,12 +555,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.exitPracticeMode(screenId)
     }
 
+    val lastScrollDiagnostic: StateFlow<com.example.service.ScrollExecutionDiagnostic?> =
+        ScreenReaderAccessibilityService.lastScrollDiagnostic
+
     fun reportTestGestureRecognized(gestureType: GestureType, detailSuffix: String = "") {
         container.reportRecognizedTestGesture(gestureType, detailSuffix)
     }
 
     fun reportTestGestureUnrecognized(fingerCount: Int, directionLabel: String, distancePx: Float) {
         container.reportUnrecognizedTestGesture(fingerCount, directionLabel, distancePx)
+    }
+
+    fun runScrollDiagnosticTest(forward: Boolean) {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc == null) {
+            val name = if (forward) "Swipe Down (Scroll Down)" else "Swipe Up (Scroll Up)"
+            container.ttsManager.speak(
+                "Gesture recognised: $name. Method used: none. Status: cancelled (turn on MyScreenReader in Accessibility Settings first). Screen changed: no.",
+                flushQueue = true
+            )
+            return
+        }
+        svc.scrollScreen(forward = forward, motionSample = null, speakFullDiagnostic = true)
+    }
+
+    fun runPageScrollDiagnosticTest(direction: com.example.service.DirectSwipeDirection) {
+        val svc = ScreenReaderAccessibilityService.activeService.value
+        if (svc == null) {
+            container.ttsManager.speak(
+                "Gesture recognised: Direct Swipe ${direction.displayName}. Method used: none. Status: cancelled (turn on MyScreenReader in Accessibility Settings first). Screen changed: no.",
+                flushQueue = true
+            )
+            return
+        }
+        svc.performDirectSwipe(direction = direction, motion = null, speakFullDiagnostic = true)
     }
 
     // ---- Verbosity Settings ----
