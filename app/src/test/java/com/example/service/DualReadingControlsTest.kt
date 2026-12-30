@@ -78,7 +78,7 @@ class DualReadingControlsTest {
 
     @Test
     fun labelTransformer_neverReturnsBareUnlabelledItem() {
-        val label = LabelTransformer.resolveLabel(
+        val labelDefault = LabelTransformer.resolveLabel(
             LabelTransformer.ContextHint(
                 rawLabel = "",
                 bounds = LabelTransformer.BoundsBox(820, 60, 1020, 200),
@@ -86,7 +86,19 @@ class DualReadingControlsTest {
                 isInteractive = false
             )
         )
-        assertFalse(label.equals("Unlabelled item", ignoreCase = true))
-        assertTrue(label.contains("top right", ignoreCase = true))
+        assertFalse(labelDefault.equals("Unlabelled item", ignoreCase = true))
+        assertFalse(labelDefault.contains("top right", ignoreCase = true))
+
+        val labelWithCorner = LabelTransformer.resolveLabel(
+            LabelTransformer.ContextHint(
+                rawLabel = "",
+                bounds = LabelTransformer.BoundsBox(820, 60, 1020, 200),
+                screenBounds = LabelTransformer.BoundsBox(0, 0, 1080, 2400),
+                isInteractive = false,
+                includeCornerPosition = true
+            )
+        )
+        assertFalse(labelWithCorner.equals("Unlabelled item", ignoreCase = true))
+        assertTrue(labelWithCorner.contains("top right", ignoreCase = true))
     }
 }

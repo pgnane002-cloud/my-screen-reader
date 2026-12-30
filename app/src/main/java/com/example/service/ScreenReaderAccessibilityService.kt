@@ -2658,12 +2658,22 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     private fun describeNodeFallback(node: AccessibilityNodeInfo?, eventText: String): String {
-        val desc = node?.contentDescription?.toString()?.trim().orEmpty()
-        val text = node?.text?.toString()?.trim().orEmpty()
-        val hint = if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            node.hintText?.toString()?.trim().orEmpty()
-        } else ""
-        val base = desc.ifBlank { text }.ifBlank { hint }.ifBlank { eventText }
+        val parts = mutableListOf<String>()
+        node?.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(parts::add)
+        node?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(parts::add)
+        if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { node.stateDescription?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(parts::add)
+        }
+        if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { node.hintText?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(parts::add)
+        }
+        if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { node.tooltipText?.toString()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(parts::add)
+        }
+        if (parts.isEmpty() && eventText.isNotBlank()) {
+            parts.add(eventText.trim())
+        }
+        val base = LabelTransformer.joinUniqueLabelParts(parts)
         val isInteractive = node != null && (node.isClickable || node.isLongClickable || node.isCheckable || node.isEditable)
         val className = node?.className?.toString().orEmpty()
         val isImage = className.lowercase().let { it.contains("imageview") || it.contains("imagebutton") }
@@ -2679,10 +2689,11 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                 screenBounds = if (!screenRect.isEmpty) LabelTransformer.BoundsBox(screenRect.left, screenRect.top, screenRect.right, screenRect.bottom) else null,
                 isInteractive = isInteractive,
                 isEditable = node?.isEditable == true,
-                isImage = isImage
+                isImage = isImage,
+                includeCornerPosition = currentVerbositySettings.speakScreenCornerPosition
             )
         )
-        return if (isInteractive && resolved.isBlank()) "Unknown button" else resolved
+        return if (isInteractive && resolved.isBlank()) "Unlabeled button" else resolved
     }
 
     private fun findActiveEditableNode(): AccessibilityNodeInfo? {

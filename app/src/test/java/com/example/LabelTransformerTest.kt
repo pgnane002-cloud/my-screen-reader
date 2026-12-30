@@ -118,8 +118,8 @@ class LabelTransformerTest {
     }
 
     @Test
-    fun trulyUnknownButton_speaksUnknownButtonWithCorner_neverSilent() {
-        val topRight = LabelTransformer.resolveLabel(
+    fun trulyUnknownButton_speaksUnlabeledButton_cornerOnlyWhenEnabled() {
+        val topRightDefault = LabelTransformer.resolveLabel(
             ContextHint(
                 rawLabel = "",
                 viewIdResourceName = "com.app:id/view_1234",
@@ -128,9 +128,9 @@ class LabelTransformerTest {
                 isInteractive = true
             )
         )
-        assertEquals("Unknown button, top right", topRight)
+        assertEquals("Unlabeled button", topRightDefault)
 
-        val bottomLeft = LabelTransformer.resolveLabel(
+        val bottomLeftDefault = LabelTransformer.resolveLabel(
             ContextHint(
                 rawLabel = "",
                 bounds = BoundsBox(20, 2160, 160, 2300),
@@ -138,7 +138,75 @@ class LabelTransformerTest {
                 isInteractive = true
             )
         )
-        assertEquals("Unknown button, bottom left", bottomLeft)
-        assertTrue(topRight.isNotBlank())
+        assertEquals("Unlabeled button", bottomLeftDefault)
+
+        val topRightWithCorner = LabelTransformer.resolveLabel(
+            ContextHint(
+                rawLabel = "",
+                viewIdResourceName = "com.app:id/view_1234",
+                bounds = BoundsBox(920, 100, 1060, 240),
+                screenBounds = screen,
+                isInteractive = true,
+                includeCornerPosition = true
+            )
+        )
+        assertEquals("Unlabeled button, top right", topRightWithCorner)
+
+        val bottomLeftWithCorner = LabelTransformer.resolveLabel(
+            ContextHint(
+                rawLabel = "",
+                bounds = BoundsBox(20, 2160, 160, 2300),
+                screenBounds = screen,
+                isInteractive = true,
+                includeCornerPosition = true
+            )
+        )
+        assertEquals("Unlabeled button, bottom left", bottomLeftWithCorner)
+        assertTrue(topRightDefault.isNotBlank())
+    }
+
+    @Test
+    fun unknownResourceId_cleanedToReadableWordsOrIgnoredIfGeneric() {
+        assertEquals("export pdf", LabelTransformer.cleanResourceIdToWords("com.example:id/btn_export_pdf"))
+        assertEquals("copy link", LabelTransformer.cleanResourceIdToWords("com.example:id/icCopyLink"))
+        assertEquals(
+            "export pdf",
+            LabelTransformer.resolveLabel(
+                ContextHint(
+                    rawLabel = "",
+                    viewIdResourceName = "com.example:id/btn_export_pdf",
+                    isInteractive = true
+                )
+            )
+        )
+        assertEquals(null, LabelTransformer.cleanResourceIdToWords("com.app:id/view_1234"))
+    }
+
+    @Test
+    fun joinUniqueLabelParts_deduplicatesAndReplacesWithRicherPhrase() {
+        val joined = LabelTransformer.joinUniqueLabelParts(
+            listOf("Share", "share", "unknown icon", "Share document", "PDF")
+        )
+        assertEquals("Share document, PDF", joined)
+
+        val subsetDropped = LabelTransformer.joinUniqueLabelParts(
+            listOf("Send message", "message", "Send", "Draft")
+        )
+        assertEquals("Send message, Draft", subsetDropped)
+    }
+
+    @Test
+    fun findTextsInsideOrBelow_matchesInsideAndDirectlyBelowOnly() {
+        val iconBox = BoundsBox(100, 1800, 260, 1960)
+        val insideText = LabelTransformer.PositionedText("New", BoundsBox(140, 1830, 220, 1890))
+        val directlyBelow = LabelTransformer.PositionedText("Nearby Share", BoundsBox(80, 1975, 280, 2030))
+        val adjacentColumn = LabelTransformer.PositionedText("Bluetooth", BoundsBox(420, 1975, 620, 2030))
+        val farBelow = LabelTransformer.PositionedText("Cancel", BoundsBox(100, 2250, 260, 2310))
+
+        val matches = LabelTransformer.findTextsInsideOrBelow(
+            targetBox = iconBox,
+            candidates = listOf(farBelow, adjacentColumn, directlyBelow, insideText)
+        )
+        assertEquals(listOf("New", "Nearby Share"), matches.map { it.text })
     }
 }

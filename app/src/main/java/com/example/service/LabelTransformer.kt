@@ -33,7 +33,13 @@ object LabelTransformer {
         val isEditable: Boolean = false,
         val isImage: Boolean = false,
         val isInsideDialog: Boolean = false,
-        val isInsideToolbar: Boolean = false
+        val isInsideToolbar: Boolean = false,
+        val includeCornerPosition: Boolean = false
+    )
+
+    data class PositionedText(
+        val text: String,
+        val bounds: BoundsBox
     )
 
     private val symbolToMeaning: Map<String, String> = mapOf(
@@ -317,8 +323,16 @@ object LabelTransformer {
 
     private val nonMeaningfulPlaceholders = setOf(
         "", "unlabelled button", "unlabeled button", "unlabelled item", "unlabeled item",
+        "unknown button", "unknown icon", "unknown image", "unknown item",
         "button", "image", "imagebutton", "imageview", "icon", "img", "btn",
         "clickable", "null", "none", "action"
+    )
+
+    private val genericResourceTokens = setOf(
+        "btn", "button", "ic", "icon", "img", "image", "iv", "tv", "ib", "fab",
+        "action", "menu", "menuitem", "view", "item", "container", "layout",
+        "wrapper", "holder", "root", "row", "col", "cell", "id", "text", "label",
+        "title", "subtitle", "content", "area", "box", "panel", "card", "tile"
     )
 
     private val camelSplitRegex = Regex("(?<=[a-z])(?=[A-Z])")
@@ -384,19 +398,20 @@ object LabelTransformer {
                 return nearbyGuess
             }
 
-            // 5. Truly unknown button -> ALWAYS speak "Unknown button" + corner so user is never left in silence!
-            val corner = describeCorner(ctx.bounds, ctx.screenBounds)
+            // 5. Truly unknown button -> speak "Unlabeled button" (never "unknown icon").
+            // Corner position like "bottom left" is ONLY spoken if the verbosity setting asks for it.
+            val corner = if (ctx.includeCornerPosition) describeCorner(ctx.bounds, ctx.screenBounds) else ""
             return if (ctx.isInteractive) {
-                if (corner.isNotBlank()) "Unknown button, $corner" else "Unknown button"
+                if (corner.isNotBlank()) "Unlabeled button, $corner" else "Unlabeled button"
             } else if (ctx.isImage) {
-                if (corner.isNotBlank()) "Unknown image, $corner" else "Image"
+                if (corner.isNotBlank()) "Image, $corner" else "Image"
             } else {
-                if (corner.isNotBlank()) "Unknown item, $corner" else "Unknown item"
+                if (corner.isNotBlank()) "Screen item, $corner" else "Screen item"
             }
         }
 
         if (raw.isNotBlank()) return raw
-        val corner = describeCorner(ctx.bounds, ctx.screenBounds)
+        val corner = if (ctx.includeCornerPosition) describeCorner(ctx.bounds, ctx.screenBounds) else ""
         return if (corner.isNotBlank()) "Screen item, $corner" else "Screen item"
     }
 
@@ -425,7 +440,95 @@ object LabelTransformer {
                 }
             }
         }
-        return null
+        return cleanResourceIdToWords(viewIdResourceName)
+    }
+
+    /**
+     * Last-resort generic cleaner for viewIdResourceName when no known rule matches.
+     * Example: "com.example:id/btn_export_pdf" -> "export pdf", "com.app:id/view_1234" -> null.
+     */
+    fun cleanResourceIdToWords(viewIdResourceName: String?): String? {
+        if (viewIdResourceName.isNullOrBlank()) return null
+        val idPart = viewIdResourceName.substringAfter(":id/", viewIdResourceName)
+            .substringAfterLast('/')
+            .trim()
+        if (idPart.isBlank()) return null
+
+        val rawTokens = idPart
+            .replace(camelSplitRegex, " ")
+            .lowercase()
+            .replace(nonWordRegex, " ")
+            .split(repeatedSpacesRegex)
+            .filter { it.isNotBlank() }
+
+        val meaningful = rawTokens.filter { tok ->
+            tok.length >= 2 && tok !in genericResourceTokens && tok.any { it.isLetter() }
+        }
+        if (meaningful.isEmpty()) return null
+        return meaningful.joinToString(" ")
+    }
+
+    /**
+     * Joins label parts in order without repeating duplicate phrases or duplicate words.
+     */
+    fun joinUniqueLabelParts(parts: List<String>): String {
+        val chosen = mutableListOf<String>()
+        val seenWords = mutableSetOf<String>()
+
+        for (raw in parts) {
+            val clean = raw.trim().replace(repeatedSpacesRegex, " ")
+            if (clean.isEmpty()) continue
+            val lower = clean.lowercase()
+            if (lower in nonMeaningfulPlaceholders) continue
+            if (chosen.any { it.equals(clean, ignoreCase = true) }) continue
+
+            val words = lower.split(nonWordRegex).filter { it.isNotBlank() }
+            if (words.isNotEmpty() && words.all { it in seenWords }) {
+                continue
+            }
+            // If a previously added part is strictly contained in this richer part, replace it in place.
+            val containedIdx = chosen.indexOfFirst { existing ->
+                val exWords = existing.lowercase().split(nonWordRegex).filter { it.isNotBlank() }
+                exWords.isNotEmpty() && exWords.size < words.size && exWords.all { it in words }
+            }
+            if (containedIdx >= 0) {
+                chosen[containedIdx] = clean
+            } else {
+                chosen.add(clean)
+            }
+            seenWords.addAll(words)
+        }
+        return chosen.joinToString(", ")
+    }
+
+    /**
+     * Finds non-clickable text nodes whose bounds are INSIDE or DIRECTLY UNDER targetBox.
+     * Covers share sheets and grid tiles where the icon is clickable and its name sits right beneath it.
+     */
+    fun findTextsInsideOrBelow(
+        targetBox: BoundsBox,
+        candidates: List<PositionedText>,
+        maxGapBelowPx: Int = -1
+    ): List<PositionedText> {
+        if (!targetBox.isValid || candidates.isEmpty()) return emptyList()
+        val allowedGap = if (maxGapBelowPx >= 0) maxGapBelowPx else maxOf(targetBox.height, 140)
+        val centerTolerance = maxOf((targetBox.width * 0.65f).toInt(), 64)
+
+        return candidates.filter { item ->
+            val box = item.bounds
+            if (!box.isValid || item.text.isBlank()) return@filter false
+            val hOverlap = minOf(targetBox.right, box.right) - maxOf(targetBox.left, box.left)
+            val minWidth = minOf(targetBox.width, box.width).coerceAtLeast(1)
+            val overlapsHorizontally = hOverlap >= (minWidth * 0.25f)
+            val centersClose = abs(box.centerX - targetBox.centerX) <= centerTolerance
+            if (!overlapsHorizontally && !centersClose) return@filter false
+
+            val isInside = box.centerX in targetBox.left..targetBox.right &&
+                box.centerY in targetBox.top..targetBox.bottom
+            val isDirectlyBelow = box.top >= (targetBox.bottom - 16) &&
+                (box.top - targetBox.bottom) <= allowedGap
+            isInside || isDirectlyBelow
+        }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
     }
 
     fun guessFromNearbyText(

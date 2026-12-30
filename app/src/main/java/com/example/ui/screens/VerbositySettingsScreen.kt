@@ -184,7 +184,7 @@ fun VerbositySettingsScreen(
         item {
             VerbosityToggleCard(
                 title = "Unlabeled icons",
-                subtitle = "Read icons with no name using position, like \"Unknown button, top right\".",
+                subtitle = "Read buttons with no name as \"Unlabeled button\".",
                 checked = verbosity.speakUnlabeledIcons,
                 testTag = "verbosity_unlabeled_icons",
                 onCheckedChange = { on ->
@@ -202,6 +202,18 @@ fun VerbositySettingsScreen(
                 onCheckedChange = { on ->
                     viewModel.updateVerbositySettings { it.copy(speakPosition = on) }
                     viewModel.speak(if (on) "Position on" else "Position off")
+                }
+            )
+        }
+        item {
+            VerbosityToggleCard(
+                title = "Screen corner position",
+                subtitle = "Speak corner like \"bottom left\" on unlabeled buttons. Off by default.",
+                checked = verbosity.speakScreenCornerPosition,
+                testTag = "verbosity_corner_position",
+                onCheckedChange = { on ->
+                    viewModel.updateVerbositySettings { it.copy(speakScreenCornerPosition = on) }
+                    viewModel.speak(if (on) "Screen corner position on" else "Screen corner position off")
                 }
             )
         }
