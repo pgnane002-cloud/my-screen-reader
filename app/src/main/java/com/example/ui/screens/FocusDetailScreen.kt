@@ -250,7 +250,7 @@ fun FocusDetailScreen(
                             Text("View", maxLines = 1)
                         }
                         OutlinedButton(
-                            onClick = { viewModel.speak("Copy code button activated") },
+                            onClick = { viewModel.copySampleText("Copy code", append = false) },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -261,6 +261,19 @@ fun FocusDetailScreen(
                             Spacer(Modifier.padding(horizontal = 2.dp))
                             Text("Copy", maxLines = 1)
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.copySampleText("Copy code", append = true) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Append copy code" }
+                            .testTag("demo_append_copy_code_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text("Append copy", maxLines = 1)
                     }
                 }
             }

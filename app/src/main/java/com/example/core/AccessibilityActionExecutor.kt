@@ -119,6 +119,9 @@ class AccessibilityActionExecutor(
             BuiltInAction.READ_BY_LINE -> requireService(service, null) { it.setGranularity(ReadingGranularity.LINE) }
             BuiltInAction.READ_BY_PARAGRAPH -> requireService(service, null) { it.setGranularity(ReadingGranularity.PARAGRAPH) }
             BuiltInAction.COPY_TEXT -> requireService(service, null) { it.copyFocusedText() }
+            BuiltInAction.APPEND_COPY_TEXT -> requireService(service, null) { it.appendCopyFocusedText() }
+            BuiltInAction.COPY_READING_UNIT -> requireService(service, null) { it.copyCurrentReadingUnit() }
+            BuiltInAction.APPEND_COPY_READING_UNIT -> requireService(service, null) { it.appendCopyCurrentReadingUnit() }
             BuiltInAction.PASTE_TEXT -> requireService(service, null) { it.pasteText() }
             BuiltInAction.SELECT_ALL -> requireService(service, null) { it.selectAllText() }
             BuiltInAction.CUT_TEXT -> requireService(service, null) { it.cutText() }

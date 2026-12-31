@@ -732,4 +732,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun readEverythingWithVision() {
         triggerBuiltIn(BuiltInAction.READ_EVERYTHING_OCR)
     }
+
+    fun copyFocusedText() {
+        triggerBuiltIn(BuiltInAction.COPY_TEXT)
+    }
+
+    fun appendCopyFocusedText() {
+        triggerBuiltIn(BuiltInAction.APPEND_COPY_TEXT)
+    }
+
+    fun copyCurrentReadingUnit() {
+        triggerBuiltIn(BuiltInAction.COPY_READING_UNIT)
+    }
+
+    fun appendCopyCurrentReadingUnit() {
+        triggerBuiltIn(BuiltInAction.APPEND_COPY_READING_UNIT)
+    }
+
+    fun copySampleText(text: String, append: Boolean) {
+        val ctx = getApplication<android.app.Application>()
+        val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val existing = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+        val finalValue = if (append) {
+            com.example.service.ClipboardTextHelper.mergeForAppend(existing, text)
+        } else {
+            text
+        }
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MyScreenReader", finalValue))
+        container.ttsManager.speak(if (append) "Appended" else "Copied", flushQueue = true)
+    }
 }

@@ -270,6 +270,15 @@ object LabelTransformer {
         "mute" to "Mute",
         "unmute" to "Unmute",
         "volume" to "Volume",
+        "speaker" to "Sound",
+        "sound" to "Sound",
+        "audio" to "Sound",
+        "tick" to "Done",
+        "check" to "Done",
+        "checkmark" to "Done",
+        "done" to "Done",
+        "confirm" to "Done",
+        "selected" to "Selected",
         "info" to "Info",
         "help" to "Help"
     )

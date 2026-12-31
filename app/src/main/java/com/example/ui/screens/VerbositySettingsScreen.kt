@@ -277,6 +277,18 @@ fun VerbositySettingsScreen(
                 }
             )
         }
+        item {
+            VerbosityToggleCard(
+                title = "Read inaccessible screens",
+                subtitle = "Use on-device text recognition, icon shapes, and screen regions for images and custom screens. Works offline with no internet.",
+                checked = verbosity.readInaccessibleScreens,
+                testTag = "verbosity_read_inaccessible_screens",
+                onCheckedChange = { on ->
+                    viewModel.updateVerbositySettings { it.copy(readInaccessibleScreens = on) }
+                    viewModel.speak(if (on) "Read inaccessible screens on" else "Read inaccessible screens off")
+                }
+            )
+        }
 
         item { Spacer(Modifier.height(16.dp)) }
     }

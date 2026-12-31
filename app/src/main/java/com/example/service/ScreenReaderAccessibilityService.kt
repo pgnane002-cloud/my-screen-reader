@@ -90,14 +90,18 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private var lastHandledGestureId: Int = -1
     private var lastHandledGestureAtMs: Long = 0L
     private var textUnitIndex: Int = -1
-    private var controlATextIndex: Int = -1
-    private var controlBTextIndex: Int = -1
-    private var lastTextSourceForDual: String = ""
+    private val readingPositionTracker = ReadingPositionTracker()
+    private var lastActiveTextControlIsA: Boolean? = null
     private var cachedStops: List<FocusNodeTree.FocusStop> = emptyList()
     private val screenVisionReader by lazy { ScreenVisionReader() }
     private var visionStops: List<ScreenVisionStop> = emptyList()
     private var visionIndex: Int = -1
     private var visionScanInProgress: Boolean = false
+    private var cachedVisionSignature: String = ""
+    private var cachedVisionStops: List<ScreenVisionStop> = emptyList()
+    private val cachedItemOcrLabels = mutableMapOf<String, String>()
+    private var pendingAutoVisionJob: Job? = null
+    private var lastAutoScannedCanvasSig: String = ""
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + SafeErrorHandler.coroutineHandler("screen reader")
     )
@@ -687,6 +691,26 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     private fun announceItemUnderPoint(rawX: Float, rawY: Float) {
         val now = System.currentTimeMillis()
         if (now - lastDirectFingerSpokenAtMs < 240L) return
+        // Step C: if virtual canvas/region/grid stops are active for this screen, announce the region under the finger.
+        if (_visionReadActive.value && visionStops.isNotEmpty()) {
+            val vIdx = visionStops.indexOfFirst { it.containsPoint(rawX, rawY) }
+            if (vIdx >= 0) {
+                val vStop = visionStops[vIdx]
+                val vKey = "v|${vStop.left},${vStop.top},${vStop.right},${vStop.bottom}|${vStop.label}"
+                if (vKey == lastDirectFingerKey && (now - lastDirectFingerSpokenAtMs) < 1200L) return
+                lastDirectFingerKey = vKey
+                lastDirectFingerSpokenAtMs = now
+                visionIndex = vIdx
+                lastFocusedText = vStop.label
+                lastFocusedBounds = Rect(vStop.left, vStop.top, vStop.right, vStop.bottom)
+                app?.container?.ttsManager?.speak(
+                    vStop.spokenText,
+                    flushQueue = true,
+                    recordAsLast = true
+                )
+                return
+            }
+        }
         val stops = if (cachedStops.isNotEmpty()) cachedStops else rebuildStops()
         if (stops.isEmpty()) return
         val candidates = stops.map { stop ->
@@ -722,6 +746,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             directTouchOverlayManager?.destroy()
             directTouchOverlayManager = null
             _directModeEnabled.value = false
+            pendingAutoVisionJob?.cancel()
             activeScrollJob?.cancel()
             serviceScope.cancel()
             _activeService.value = null
@@ -831,8 +856,46 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
                 val targetNode = matchedStop?.node ?: resolveFocusableNode(rawNode)
                 val targetBounds = matchedStop?.bounds ?: Rect().also { targetNode?.getBoundsInScreen(it) }
-                val spokenText = matchedStop?.spokenText ?: describeNodeFallback(targetNode, fallbackText)
-                val labelText = matchedStop?.label ?: fallbackText.ifBlank { spokenText }
+
+                // Step C: if virtual region/canvas stops are cached for this screen and touch lands on a region,
+                // speak the virtual region under the finger instead of a silent/generic canvas node.
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER &&
+                    _visionReadActive.value && visionStops.isNotEmpty() && !bounds.isEmpty &&
+                    (matchedStop == null || ScreenVisionMerger.isGenericOrUnknownLabel(matchedStop.label) ||
+                        isLargeCanvasBounds(targetBounds))
+                ) {
+                    val vIdx = visionStops.indexOfFirst { it.containsPoint(bounds.exactCenterX(), bounds.exactCenterY()) }
+                    if (vIdx >= 0) {
+                        val vStop = visionStops[vIdx]
+                        val now = System.currentTimeMillis()
+                        val vKey = "v|${vStop.left},${vStop.top},${vStop.right},${vStop.bottom}|${vStop.label}"
+                        if (vKey != lastSpokenKey || (now - lastSpokenAtMs) >= 550L) {
+                            lastSpokenKey = vKey
+                            lastSpokenAtMs = now
+                            visionIndex = vIdx
+                            lastFocusedText = vStop.label
+                            lastFocusedBounds = Rect(vStop.left, vStop.top, vStop.right, vStop.bottom)
+                            announceStop(vStop.spokenText, EarconType.BUTTON, null, false, null)
+                        }
+                        return
+                    }
+                }
+
+                val cachedOcr = if (!targetBounds.isEmpty) {
+                    cachedItemOcrLabels["${_currentAppPackage.value}|${targetBounds.toShortString()}"]
+                } else null
+                val rawSpokenText = matchedStop?.spokenText ?: describeNodeFallback(targetNode, fallbackText)
+                val rawLabelText = matchedStop?.label ?: fallbackText.ifBlank { rawSpokenText }
+                val spokenText = if (!cachedOcr.isNullOrBlank() && ScreenVisionMerger.isGenericOrUnknownLabel(rawLabelText)) {
+                    cachedOcr
+                } else {
+                    rawSpokenText
+                }
+                val labelText = if (!cachedOcr.isNullOrBlank() && ScreenVisionMerger.isGenericOrUnknownLabel(rawLabelText)) {
+                    cachedOcr
+                } else {
+                    rawLabelText
+                }
                 val earconType = matchedStop?.earconType ?: EarconType.LIST_ITEM
 
                 if (spokenText.isNotBlank()) {
@@ -851,9 +914,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                     lastFocusedText = labelText
                     lastFocusedBounds = Rect(targetBounds)
                     textUnitIndex = -1
-                    controlATextIndex = -1
-                    controlBTextIndex = -1
-                    clearVisionStops()
+                    // NOTE: Do NOT reset readingPositionTracker here! Part 1 requires remembering position across focus changes.
                     if (matchIdx >= 0) focusedIndex = matchIdx
 
                     val suppressedBySwipe = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
@@ -868,6 +929,15 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                             sliderFraction = matchedStop?.sliderFraction,
                             boundary = false,
                             directionEarcon = null
+                        )
+                        maybeAutoReadInaccessibleFocus(
+                            stop = matchedStop,
+                            bounds = targetBounds,
+                            label = labelText,
+                            isImageNode = matchedStop?.isImage == true ||
+                                targetNode?.className?.toString()?.contains("Image", ignoreCase = true) == true,
+                            isInteractive = matchedStop?.let { it.isButton || it.isLink || it.isControl }
+                                ?: (targetNode?.isClickable == true)
                         )
                     }
                 }
@@ -888,10 +958,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 focusedIndex = -1
                 textUnitIndex = -1
-                controlATextIndex = -1
-                controlBTextIndex = -1
-                lastTextSourceForDual = ""
-                clearVisionStops()
+                clearVisionStops(invalidateCache = true)
                 resetDualControls(announceIfChanged = false)
                 lastFocusedNode = null
                 lastFocusedStop = null
@@ -929,6 +996,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
                 if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                     lastScrollEventAtMs = System.currentTimeMillis()
                     lastScrollEventSeq += 1L
+                    clearVisionStops(invalidateCache = true)
                 }
                 if (_directModeEnabled.value && currentDirectTouchSettings.speakScreenChangesInDirectMode) {
                     val now = System.currentTimeMillis()
@@ -1070,10 +1138,26 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     // ---- Dual Reading Controls (Control A = Up/Down, Control B = Left/Right) ----
+    private fun currentReadingSourceText(): String =
+        lastFocusedText.ifBlank { rebuildStops().getOrNull(focusedIndex)?.label.orEmpty() }
+
+    private fun currentReadingItemKey(sourceText: String): String {
+        val pkg = _currentAppPackage.value
+        return if (pkg.isNotBlank()) "$pkg|$sourceText" else sourceText
+    }
+
     fun cycleControlA(forward: Boolean) {
+        val prev = _dualControlState.value.controlA
         val next = DualReadingControlsEngine.cycleControlA(_dualControlState.value, forward)
+        val sourceText = currentReadingSourceText()
+        readingPositionTracker.onControlChanged(
+            isControlA = true,
+            previous = prev,
+            next = next.controlA,
+            itemKey = currentReadingItemKey(sourceText),
+            sourceText = sourceText
+        )
         _dualControlState.value = next
-        controlATextIndex = -1
         _currentNavMode.value = toLegacyNavMode(next.controlA)
         app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
         app?.container?.ttsManager?.speak(
@@ -1084,9 +1168,17 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun cycleControlB(forward: Boolean) {
+        val prev = _dualControlState.value.controlB
         val next = DualReadingControlsEngine.cycleControlB(_dualControlState.value, forward)
+        val sourceText = currentReadingSourceText()
+        readingPositionTracker.onControlChanged(
+            isControlA = false,
+            previous = prev,
+            next = next.controlB,
+            itemKey = currentReadingItemKey(sourceText),
+            sourceText = sourceText
+        )
         _dualControlState.value = next
-        controlBTextIndex = -1
         app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
         app?.container?.ttsManager?.speak(
             DualReadingControlsEngine.announceControlB(next),
@@ -1100,9 +1192,8 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         _dualControlState.value = DualReadingControlsEngine.resetToDefault()
         _currentNavMode.value = NavigationMode.DEFAULT
         textUnitIndex = -1
-        controlATextIndex = -1
-        controlBTextIndex = -1
-        lastTextSourceForDual = ""
+        lastActiveTextControlIsA = null
+        readingPositionTracker.resetAll()
         if (announceIfChanged && wasCustom) {
             app?.container?.ttsManager?.speak(
                 "Reading controls reset. Left and right: Items. Up and down: Scrolling.",
@@ -1143,38 +1234,31 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     private fun moveDualTextUnit(forward: Boolean, option: ReadingControlOption, isControlA: Boolean) {
-        val sourceText = lastFocusedText.ifBlank {
-            rebuildStops().getOrNull(focusedIndex)?.label.orEmpty()
-        }
+        val sourceText = currentReadingSourceText()
         if (sourceText.isBlank()) {
             resetDualControls(announceIfChanged = false)
             app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
             app?.container?.ttsManager?.speak("Nothing focused. Controls reset to Items and Scrolling.")
             return
         }
-        if (sourceText != lastTextSourceForDual) {
-            lastTextSourceForDual = sourceText
-            controlATextIndex = -1
-            controlBTextIndex = -1
+        val itemKey = currentReadingItemKey(sourceText)
+        lastActiveTextControlIsA = isControlA
+        when (val step = readingPositionTracker.step(isControlA, itemKey, sourceText, option, forward)) {
+            ReadingPositionTracker.StepResult.Empty -> {
+                app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+            }
+            is ReadingPositionTracker.StepResult.Boundary -> {
+                app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
+                app?.container?.ttsManager?.speak(
+                    if (step.atEnd) "End of ${option.displayName.lowercase()}" else "Start of ${option.displayName.lowercase()}",
+                    delayMs = beforeSpeechDelayMs()
+                )
+            }
+            is ReadingPositionTracker.StepResult.Moved -> {
+                app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
+                app?.container?.ttsManager?.speak(step.unit.spoken, flushQueue = true, delayMs = beforeSpeechDelayMs())
+            }
         }
-        val units = DualReadingControlsEngine.splitTextUnits(sourceText, option)
-        if (units.isEmpty()) {
-            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            return
-        }
-        val currentIdx = if (isControlA) controlATextIndex else controlBTextIndex
-        val next = if (forward) currentIdx + 1 else currentIdx - 1
-        if (next < 0 || next > units.lastIndex) {
-            app?.container?.earconSoundEngine?.play(EarconType.CANNOT_MOVE)
-            app?.container?.ttsManager?.speak(
-                if (forward) "End of ${option.displayName.lowercase()}" else "Start of ${option.displayName.lowercase()}",
-                delayMs = beforeSpeechDelayMs()
-            )
-            return
-        }
-        if (isControlA) controlATextIndex = next else controlBTextIndex = next
-        app?.container?.earconSoundEngine?.play(if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV)
-        app?.container?.ttsManager?.speak(units[next], flushQueue = true, delayMs = beforeSpeechDelayMs())
     }
 
     private fun toLegacyNavMode(option: ReadingControlOption): NavigationMode = when (option) {
@@ -1190,11 +1274,186 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         ReadingControlOption.EDIT_BOXES -> NavigationMode.EDIT_BOXES
     }
 
-    // ---- Read Everything (Accessibility Tree + ML Kit OCR / Object Vision) ----
-    private fun clearVisionStops() {
+    // ---- Read Everything (Accessibility Tree + On-Device OCR / Icon Shapes / Canvas Regions) ----
+    private fun clearVisionStops(invalidateCache: Boolean = false) {
         visionStops = emptyList()
         visionIndex = -1
         _visionReadActive.value = false
+        if (invalidateCache) {
+            cachedVisionSignature = ""
+            cachedVisionStops = emptyList()
+            lastAutoScannedCanvasSig = ""
+            pendingAutoVisionJob?.cancel()
+            pendingAutoVisionJob = null
+        }
+    }
+
+    private fun isLargeCanvasBounds(bounds: Rect): Boolean {
+        val metrics = resources.displayMetrics
+        val screenArea = metrics.widthPixels.toLong().coerceAtLeast(1L) * metrics.heightPixels.toLong().coerceAtLeast(1L)
+        val area = bounds.width().toLong().coerceAtLeast(0L) * bounds.height().toLong().coerceAtLeast(0L)
+        return area >= (screenArea * 0.28f)
+    }
+
+    private fun findLargeInaccessibleCanvasRect(
+        treeStops: List<FocusNodeTree.FocusStop>,
+        screenW: Int,
+        screenH: Int
+    ): LabelTransformer.BoundsBox? {
+        if (treeStops.isEmpty()) {
+            return LabelTransformer.BoundsBox(0, 0, screenW, screenH)
+        }
+        val meaningfulCount = treeStops.count {
+            !ScreenVisionMerger.isGenericOrUnknownLabel(it.label) && !isLargeCanvasBounds(it.bounds)
+        }
+        val giant = treeStops.firstOrNull { isLargeCanvasBounds(it.bounds) && !it.isEditable }
+        if (giant != null && meaningfulCount <= 1) {
+            return LabelTransformer.BoundsBox(giant.bounds.left, giant.bounds.top, giant.bounds.right, giant.bounds.bottom)
+        }
+        return if (meaningfulCount == 0 && treeStops.size <= 2) {
+            LabelTransformer.BoundsBox(0, 0, screenW, screenH)
+        } else {
+            null
+        }
+    }
+
+    private fun maybeAutoReadInaccessibleFocus(
+        stop: FocusNodeTree.FocusStop?,
+        bounds: Rect,
+        label: String,
+        isImageNode: Boolean,
+        isInteractive: Boolean
+    ) {
+        if (!currentVerbositySettings.readInaccessibleScreens) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (visionScanInProgress) return
+        if (bounds.isEmpty || bounds.width() < 16 || bounds.height() < 16) return
+
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels.coerceAtLeast(1)
+        val screenH = metrics.heightPixels.coerceAtLeast(1)
+
+        // Step C: Large custom canvas/piano/game view with no useful accessibility children
+        val treeStops = cachedStops
+        val canvasRect = findLargeInaccessibleCanvasRect(treeStops, screenW, screenH)
+        if (canvasRect != null && isLargeCanvasBounds(bounds)) {
+            val canvasSig = "${_currentAppPackage.value}|${_lastWindowTitle.value}|${canvasRect.left},${canvasRect.top},${canvasRect.right},${canvasRect.bottom}"
+            if (canvasSig == lastAutoScannedCanvasSig && cachedVisionStops.isNotEmpty()) {
+                visionStops = cachedVisionStops
+                _visionReadActive.value = true
+                return
+            }
+            lastAutoScannedCanvasSig = canvasSig
+            readEverythingWithVision()
+            return
+        }
+
+        // Step A & B: Focused item is an image or has an unlabeled/generic name
+        val needsInspection = isImageNode || ScreenVisionMerger.isGenericOrUnknownLabel(label)
+        if (!needsInspection) return
+
+        val itemCacheKey = "${_currentAppPackage.value}|${bounds.toShortString()}"
+        val cached = cachedItemOcrLabels[itemCacheKey]
+        if (!cached.isNullOrBlank()) {
+            lastFocusedText = cached
+            app?.container?.ttsManager?.speak(cached, flushQueue = true)
+            return
+        }
+
+        pendingAutoVisionJob?.cancel()
+        val rectCopy = Rect(bounds)
+        pendingAutoVisionJob = serviceScope.launch {
+            // Speak a short cue ONLY if screenshot + OCR takes noticeable time (> 450ms)
+            val noticeJob = launch {
+                delay(450L)
+                app?.container?.ttsManager?.speak("Reading picture", flushQueue = false)
+            }
+            try {
+                captureScreenshotBitmap()?.let { bmp ->
+                    val resultLabel = try {
+                        val ocrText = screenVisionReader.scanRegionForText(
+                            bitmap = bmp,
+                            rectLeft = rectCopy.left,
+                            rectTop = rectCopy.top,
+                            rectRight = rectCopy.right,
+                            rectBottom = rectCopy.bottom,
+                            screenWidth = screenW,
+                            screenHeight = screenH
+                        )
+                        if (ocrText.isNotBlank()) {
+                            ocrText
+                        } else if (isInteractive) {
+                            screenVisionReader.classifyIconInRegion(
+                                bitmap = bmp,
+                                rectLeft = rectCopy.left,
+                                rectTop = rectCopy.top,
+                                rectRight = rectCopy.right,
+                                rectBottom = rectCopy.bottom,
+                                screenWidth = screenW,
+                                screenHeight = screenH
+                            ).orEmpty()
+                        } else {
+                            ""
+                        }
+                    } finally {
+                        runCatching { bmp.recycle() }
+                    }
+                    noticeJob.cancel()
+                    if (resultLabel.isNotBlank()) {
+                        cachedItemOcrLabels[itemCacheKey] = resultLabel
+                        if (lastFocusedBounds == rectCopy) {
+                            lastFocusedText = resultLabel
+                        }
+                        app?.container?.ttsManager?.speak(resultLabel, flushQueue = true, recordAsLast = true)
+                    } else if (isImageNode || ScreenVisionMerger.isGenericOrUnknownLabel(label)) {
+                        val fallbackMsg = if (isInteractive) {
+                            "No text found. Unlabeled button."
+                        } else {
+                            "No text found in this picture."
+                        }
+                        app?.container?.ttsManager?.speak(fallbackMsg, flushQueue = false)
+                    }
+                } ?: run {
+                    noticeJob.cancel()
+                }
+            } catch (_: Throwable) {
+                noticeJob.cancel()
+            }
+        }
+    }
+
+    private suspend fun captureScreenshotBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val bmp = try {
+                                val hwBuffer = screenshot.hardwareBuffer
+                                try {
+                                    val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                    wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                } finally {
+                                    runCatching { hwBuffer.close() }
+                                }
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (cont.isActive) cont.resume(bmp)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
     }
 
     private fun stepVisionStop(forward: Boolean) {
@@ -1215,8 +1474,6 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         val stop = stops[next]
         lastFocusedText = stop.label
         lastFocusedBounds = Rect(stop.left, stop.top, stop.right, stop.bottom)
-        controlATextIndex = -1
-        controlBTextIndex = -1
         app?.container?.earconSoundEngine?.play(
             if (hitEdge) EarconType.BOUNDARY else if (forward) EarconType.FOCUS_NEXT else EarconType.FOCUS_PREV
         )
@@ -1232,6 +1489,10 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
     }
 
     fun readEverythingWithVision() {
+        if (!currentVerbositySettings.readInaccessibleScreens) {
+            app?.container?.ttsManager?.speak("Read inaccessible screens is turned off in Verbosity Settings.", flushQueue = true)
+            return
+        }
         if (visionScanInProgress) {
             app?.container?.ttsManager?.speak("Still scanning screen.", flushQueue = true)
             return
@@ -1252,6 +1513,13 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels.coerceAtLeast(1)
         val screenH = metrics.heightPixels.coerceAtLeast(1)
+        val sig = ScreenVisionMerger.computeScreenSignature(_currentAppPackage.value, _lastWindowTitle.value, treeBoxes)
+
+        // Reuse cached result when the screen has not changed — do NOT re-run OCR on every swipe!
+        if (sig == cachedVisionSignature && cachedVisionStops.isNotEmpty()) {
+            applyVisionResults(cachedVisionStops, visionAvailable = true)
+            return
+        }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
@@ -1259,64 +1527,41 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             return
         }
 
+        val canvasRect = findLargeInaccessibleCanvasRect(treeStops, screenW, screenH)
         visionScanInProgress = true
-        app?.container?.ttsManager?.speak("Reading everything on screen...", flushQueue = true)
-        try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val copyBitmap = try {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            try {
-                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                wrapped?.copy(Bitmap.Config.ARGB_8888, false)
-                            } finally {
-                                runCatching { hwBuffer.close() }
-                            }
-                        } catch (_: Throwable) {
-                            null
-                        }
-
-                        if (copyBitmap == null) {
-                            visionScanInProgress = false
-                            val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
-                            applyVisionResults(fallbackMerged, visionAvailable = false)
-                            return
-                        }
-
-                        serviceScope.launch(Dispatchers.Default) {
-                            val merged = try {
-                                screenVisionReader.scanBitmap(
-                                    bitmap = copyBitmap,
-                                    screenWidth = screenW,
-                                    screenHeight = screenH,
-                                    treeBoxes = treeBoxes
-                                )
-                            } catch (_: Throwable) {
-                                ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
-                            } finally {
-                                runCatching { copyBitmap.recycle() }
-                            }
-                            launch(Dispatchers.Main) {
-                                visionScanInProgress = false
-                                applyVisionResults(merged, visionAvailable = true)
-                            }
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        visionScanInProgress = false
-                        val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
-                        applyVisionResults(fallbackMerged, visionAvailable = false)
-                    }
+        serviceScope.launch {
+            val noticeJob = launch {
+                delay(400L)
+                app?.container?.ttsManager?.speak("Reading picture", flushQueue = true)
+            }
+            val copyBitmap = captureScreenshotBitmap()
+            if (copyBitmap == null) {
+                noticeJob.cancel()
+                visionScanInProgress = false
+                val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+                applyVisionResults(fallbackMerged, visionAvailable = false)
+                return@launch
+            }
+            val merged = try {
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    screenVisionReader.scanBitmap(
+                        bitmap = copyBitmap,
+                        screenWidth = screenW,
+                        screenHeight = screenH,
+                        treeBoxes = treeBoxes,
+                        largeInaccessibleRect = canvasRect
+                    )
                 }
-            )
-        } catch (t: Throwable) {
+            } catch (_: Throwable) {
+                ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
+            } finally {
+                runCatching { copyBitmap.recycle() }
+                noticeJob.cancel()
+            }
             visionScanInProgress = false
-            val fallbackMerged = ScreenVisionMerger.merge(treeBoxes, emptyList(), emptyList(), screenW, screenH)
-            applyVisionResults(fallbackMerged, visionAvailable = false)
+            cachedVisionSignature = sig
+            cachedVisionStops = merged
+            applyVisionResults(merged, visionAvailable = true)
         }
     }
 
@@ -1336,16 +1581,20 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         _visionReadActive.value = true
         val ocrCount = results.count { it.source == VisionSource.OCR_TEXT }
         val objCount = results.count { it.source == VisionSource.VISUAL_OBJECT }
+        val regionCount = results.count { it.source == VisionSource.CANVAS_REGION }
+        val zoneCount = results.count { it.source == VisionSource.GRID_ZONE }
         val first = results.first()
         lastFocusedText = first.label
         lastFocusedBounds = Rect(first.left, first.top, first.right, first.bottom)
 
         val summary = buildString {
             append("Found ${results.size} items")
-            if (visionAvailable && (ocrCount > 0 || objCount > 0)) {
+            if (visionAvailable && (ocrCount > 0 || objCount > 0 || regionCount > 0 || zoneCount > 0)) {
                 val extras = buildList {
                     if (ocrCount > 0) add("$ocrCount text in images")
                     if (objCount > 0) add("$objCount visible items")
+                    if (regionCount > 0) add("$regionCount screen regions")
+                    if (zoneCount > 0) add("$zoneCount screen zones")
                 }
                 append(", including ").append(extras.joinToString(" and "))
             } else if (!visionAvailable) {
@@ -1360,9 +1609,9 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
 
     // ---- Navigation Modes (Reading Controls — kept compatible) ----
     fun setNavigationMode(mode: NavigationMode) {
+        val prev = _dualControlState.value.controlA
         _currentNavMode.value = mode
         textUnitIndex = -1
-        controlATextIndex = -1
         val mapped = when (mode) {
             NavigationMode.DEFAULT -> ReadingControlOption.SCROLL
             NavigationMode.CHARACTERS -> ReadingControlOption.CHARACTERS
@@ -1379,6 +1628,14 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             NavigationMode.EDIT_BOXES -> ReadingControlOption.EDIT_BOXES
             else -> ReadingControlOption.SCROLL
         }
+        val sourceText = currentReadingSourceText()
+        readingPositionTracker.onControlChanged(
+            isControlA = true,
+            previous = prev,
+            next = mapped,
+            itemKey = currentReadingItemKey(sourceText),
+            sourceText = sourceText
+        )
         _dualControlState.value = _dualControlState.value.copy(controlA = mapped)
         app?.container?.earconSoundEngine?.play(EarconType.FOCUS_NEXT)
         app?.container?.ttsManager?.speak(
@@ -1631,7 +1888,7 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
             return
         }
         val units = when (mode) {
-            NavigationMode.CHARACTERS -> sourceText.toCharArray().map { if (it == ' ') "space" else it.toString() }
+            NavigationMode.CHARACTERS -> sourceText.toCharArray().map { DualReadingControlsEngine.speakCharacter(it) }
             NavigationMode.WORDS -> sourceText.split(Regex("\\s+")).filter { it.isNotBlank() }
             NavigationMode.LINES -> sourceText.split('\n').map { it.trim() }.filter { it.isNotBlank() }
             NavigationMode.PARAGRAPHS -> sourceText.split(Regex("\n\\s*\n|(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
@@ -2451,18 +2708,77 @@ class ScreenReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---- Text Editing ----
+    // ---- Text Editing (Copy & Append Copy) ----
+    private fun readClipboardText(): String {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = clipboard.primaryClip ?: return ""
+        return if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString().orEmpty() else ""
+    }
+
+    private fun writeClipboardText(text: String, append: Boolean) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val finalValue = if (append) {
+            ClipboardTextHelper.mergeForAppend(readClipboardText(), text)
+        } else {
+            text
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("MyScreenReader", finalValue))
+        app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
+        app?.container?.ttsManager?.speak(if (append) "Appended" else "Copied", flushQueue = true)
+    }
+
+    private fun resolveActiveReadingUnitRaw(): String? {
+        val lastRaw = readingPositionTracker.lastSpokenUnitRaw
+        val sourceText = currentReadingSourceText()
+        val itemKey = currentReadingItemKey(sourceText)
+        val preferA = lastActiveTextControlIsA ?: true
+        val state = _dualControlState.value
+        val unitFromActive = if (preferA && state.controlA.isTextGranularity) {
+            readingPositionTracker.getCurrentUnit(true, itemKey, sourceText, state.controlA)?.raw
+        } else if (!preferA && state.controlB.isTextGranularity) {
+            readingPositionTracker.getCurrentUnit(false, itemKey, sourceText, state.controlB)?.raw
+        } else null
+        return unitFromActive ?: lastRaw?.takeIf { it.isNotEmpty() }
+    }
+
     fun copyFocusedText() {
         val node = findCurrentNode()
         val text = lastFocusedText.ifBlank { node?.text?.toString().orEmpty() }
-        if (text.isNotBlank()) {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("MyScreenReader", text))
-            app?.container?.earconSoundEngine?.play(EarconType.ACTIVATE)
-            app?.container?.ttsManager?.speak("Copied: $text")
+        if (text.isNotEmpty()) {
+            writeClipboardText(text, append = false)
         } else {
             node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
             app?.container?.ttsManager?.speak("Nothing to copy.")
+        }
+    }
+
+    fun appendCopyFocusedText() {
+        val node = findCurrentNode()
+        val text = lastFocusedText.ifBlank { node?.text?.toString().orEmpty() }
+        if (text.isNotEmpty()) {
+            writeClipboardText(text, append = true)
+        } else {
+            app?.container?.ttsManager?.speak("Nothing to append.")
+        }
+    }
+
+    fun copyCurrentReadingUnit() {
+        val unitRaw = resolveActiveReadingUnitRaw()
+        val text = if (!unitRaw.isNullOrEmpty()) unitRaw else currentReadingSourceText()
+        if (text.isNotEmpty()) {
+            writeClipboardText(text, append = false)
+        } else {
+            app?.container?.ttsManager?.speak("Nothing to copy.")
+        }
+    }
+
+    fun appendCopyCurrentReadingUnit() {
+        val unitRaw = resolveActiveReadingUnitRaw()
+        val text = if (!unitRaw.isNullOrEmpty()) unitRaw else currentReadingSourceText()
+        if (text.isNotEmpty()) {
+            writeClipboardText(text, append = true)
+        } else {
+            app?.container?.ttsManager?.speak("Nothing to append.")
         }
     }
 

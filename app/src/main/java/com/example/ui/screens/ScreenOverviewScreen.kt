@@ -141,6 +141,62 @@ fun ScreenOverviewScreen(
             }
         }
 
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = viewModel::copyFocusedText,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("screen_overview_copy_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Copy")
+                }
+                OutlinedButton(
+                    onClick = viewModel::appendCopyFocusedText,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("screen_overview_append_copy_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Append copy")
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = viewModel::copyCurrentReadingUnit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("screen_overview_copy_unit_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Copy unit")
+                }
+                OutlinedButton(
+                    onClick = viewModel::appendCopyCurrentReadingUnit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("screen_overview_append_unit_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Append unit")
+                }
+            }
+        }
+
         item { SectionHeading("Quick Reading Mode") }
         item {
             Row(

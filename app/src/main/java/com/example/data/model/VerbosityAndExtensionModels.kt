@@ -17,7 +17,8 @@ data class VerbositySettings(
     val speakPunctuation: Boolean = true,
     val speakCapitals: Boolean = true,
     val speakDetailedDescription: Boolean = true,
-    val speakScreenCornerPosition: Boolean = false
+    val speakScreenCornerPosition: Boolean = false,
+    val readInaccessibleScreens: Boolean = true
 )
 
 /**

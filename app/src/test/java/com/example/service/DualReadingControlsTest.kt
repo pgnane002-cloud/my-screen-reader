@@ -37,7 +37,7 @@ class DualReadingControlsTest {
         val words = DualReadingControlsEngine.splitTextUnits("Hello world", afterB.controlA)
         val chars = DualReadingControlsEngine.splitTextUnits("Hi!", afterB.controlB)
         assertEquals(listOf("Hello", "world"), words)
-        assertEquals(listOf("H", "i", "!"), chars)
+        assertEquals(listOf("H", "i", "exclamation mark"), chars)
     }
 
     @Test
@@ -100,5 +100,87 @@ class DualReadingControlsTest {
         )
         assertFalse(labelWithCorner.equals("Unlabelled item", ignoreCase = true))
         assertTrue(labelWithCorner.contains("top right", ignoreCase = true))
+    }
+
+    @Test
+    fun readingPositionTracker_remembersPerItemAndPerControl_resetsOnlyOnDefault() {
+        val tracker = ReadingPositionTracker()
+        val textA = "One two three four"
+        val textB = "Alpha beta gamma"
+
+        // Read first two words of item A using Control A
+        val a1 = tracker.step(true, "itemA", textA, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        val a2 = tracker.step(true, "itemA", textA, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("One", a1.unit.raw)
+        assertEquals("two", a2.unit.raw)
+
+        // Focus moves away to item B and reads first word
+        val b1 = tracker.step(true, "itemB", textB, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("Alpha", b1.unit.raw)
+
+        // Control B reads first character of item A independently
+        val cb1 = tracker.step(false, "itemA", textA, ReadingControlOption.CHARACTERS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("O", cb1.unit.raw)
+
+        // Return focus to item A on Control A: MUST continue from "three", NOT restart at "One"
+        val a3 = tracker.step(true, "itemA", textA, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("three", a3.unit.raw)
+
+        // Return to default on Control A ONLY -> resets A, keeps B!
+        tracker.onControlChanged(true, ReadingControlOption.WORDS, ReadingControlOption.SCROLL, "itemA", textA)
+        val aRestart = tracker.step(true, "itemA", textA, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("One", aRestart.unit.raw)
+
+        // Control B still continues from 'n'
+        val cb2 = tracker.step(false, "itemA", textA, ReadingControlOption.CHARACTERS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("n", cb2.unit.raw)
+    }
+
+    @Test
+    fun readingPositionTracker_nestedExploring_paragraphToWordsToCharactersAndBack() {
+        val tracker = ReadingPositionTracker()
+        val text = "First line.\n\nSecond paragraph here!"
+
+        // Step through paragraphs to paragraph 2 ("Second paragraph here!")
+        val p1 = tracker.step(true, "doc", text, ReadingControlOption.PARAGRAPHS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        val p2 = tracker.step(true, "doc", text, ReadingControlOption.PARAGRAPHS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("First line.", p1.unit.raw)
+        assertEquals("Second paragraph here!", p2.unit.raw)
+
+        // Switch from PARAGRAPHS -> WORDS: starts at first word of THAT paragraph ("Second")
+        tracker.onControlChanged(true, ReadingControlOption.PARAGRAPHS, ReadingControlOption.WORDS, "doc", text)
+        val w1 = tracker.step(true, "doc", text, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        val w2 = tracker.step(true, "doc", text, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("Second", w1.unit.raw)
+        assertEquals("paragraph", w2.unit.raw)
+
+        // Switch from WORDS -> CHARACTERS: starts at first character of THAT word ("p")
+        tracker.onControlChanged(true, ReadingControlOption.WORDS, ReadingControlOption.CHARACTERS, "doc", text)
+        val c1 = tracker.step(true, "doc", text, ReadingControlOption.CHARACTERS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        val c2 = tracker.step(true, "doc", text, ReadingControlOption.CHARACTERS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("p", c1.unit.raw)
+        assertEquals("a", c2.unit.raw)
+
+        // Going back to WORDS returns right where we stopped ("paragraph"), next forward is "here!"
+        tracker.onControlChanged(true, ReadingControlOption.CHARACTERS, ReadingControlOption.WORDS, "doc", text)
+        val wNext = tracker.step(true, "doc", text, ReadingControlOption.WORDS, forward = true) as ReadingPositionTracker.StepResult.Moved
+        assertEquals("here!", wNext.unit.raw)
+    }
+
+    @Test
+    fun characterMode_speaksPunctuationSpaceAndNewLine() {
+        val spoken = DualReadingControlsEngine.splitTextUnits("a, b\nc?", ReadingControlOption.CHARACTERS)
+        assertEquals(listOf("a", "comma", "space", "b", "new line", "c", "question mark"), spoken)
+        assertEquals("period", DualReadingControlsEngine.speakCharacter('.'))
+        assertEquals("colon", DualReadingControlsEngine.speakCharacter(':'))
+        assertEquals("slash", DualReadingControlsEngine.speakCharacter('/'))
+    }
+
+    @Test
+    fun clipboardAppend_addsSingleSpaceOnlyWhenNeeded() {
+        assertEquals("Hello", ClipboardTextHelper.mergeForAppend("", "Hello"))
+        assertEquals("Hello world", ClipboardTextHelper.mergeForAppend("Hello", "world"))
+        assertEquals("Hello world", ClipboardTextHelper.mergeForAppend("Hello ", "world"))
+        assertEquals("Hello\nworld", ClipboardTextHelper.mergeForAppend("Hello\n", "world"))
     }
 }
